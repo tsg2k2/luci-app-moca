@@ -256,14 +256,16 @@ return view.extend({
 			  _('How the chip keeps re-measuring its links (chip term: LMO mode). The values are chip-specific.') ],
 			[ 'mii_pause_pri', _('Pause priority level'), '65535', 65535,
 			  _('Chip term: MII pause priority level, on the chip\'s Ethernet side.') ],
-			[ 'retx_priority', _('Retransmit priority'), '0', 15, null ],
-			[ 'tx_priority_per', _('Transmit priority error-rate setting'), '0', 15,
-			  _('Chip term: TX priority PER. The values are chip-specific.') ],
+			[ 'retx_priority', _('Retransmit priority'), '0', 15,
+			  _('Chip setting "retxpriority", 0 to 15.') ],
+			[ 'tx_priority_per', _('TX priority PER'), '0', 15,
+			  _('Chip setting "txpriorityper", 0 to 15; what it controls is not documented.') ],
 			[ 'tlp_min', _('TLP minimum'), '0', 255,
 			  _('Chip setting "tlpmin"; what it controls is not documented.') ],
 			[ 'tlp_max', _('TLP maximum'), '95', 255,
 			  _('Chip setting "tlpmax"; what it controls is not documented.') ],
-			[ 'strip_vlan_tag', _('Strip VLAN tag'), '0', 65535, null ]
+			[ 'strip_vlan_tag', _('Strip VLAN tag'), '0', 65535,
+			  _('Chip setting "stripvlantag"; its values are not documented.') ]
 		].forEach(function(r) {
 			o = s.taboption('chip', form.Value, r[0], r[1], r[4]);
 			o.datatype = 'and(uinteger,range(0,' + r[3] + '))';

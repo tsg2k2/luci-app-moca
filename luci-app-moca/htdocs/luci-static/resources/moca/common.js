@@ -239,14 +239,22 @@ function fmrRates(w) {
 /* ---- page pieces --------------------------------------------------------- */
 
 /*
+ * E() parses a bare string child as HTML.  Values that come from a device
+ * (a firmware string, a name, an error text) go in as text instead.
+ */
+function text(v) {
+	return (Array.isArray(v) || dom.elem(v)) ? v : [ (v == null) ? '' : String(v) ];
+}
+
+/*
  * Two-column table of [ label, value, hint ] rows; a value may be a node, the
  * optional hint (the chip's own term) is the label's tooltip.
  */
 function kvTable(rows, labelWidth) {
 	return E('table', { 'class': 'table' }, rows.map(function(r) {
 		return E('tr', { 'class': 'tr' }, [
-			E('td', { 'class': 'td left', 'width': labelWidth || '33%', 'title': r[2] || null }, r[0]),
-			E('td', { 'class': 'td left' }, r[1])
+			E('td', { 'class': 'td left', 'width': labelWidth || '33%', 'title': r[2] || null }, text(r[0])),
+			E('td', { 'class': 'td left' }, text(r[1]))
 		]);
 	}));
 }
@@ -254,7 +262,7 @@ function kvTable(rows, labelWidth) {
 /* "label: value" lines for a table cell */
 function kvLines(rows) {
 	return E('div', {}, rows.map(function(r) {
-		return E('div', {}, [ E('span', { 'style': 'color:#888' }, r[0] + ': '), r[1] ]);
+		return E('div', {}, [ E('span', { 'style': 'color:#888' }, [ r[0] + ': ' ]) ].concat(text(r[1])));
 	}));
 }
 
@@ -271,13 +279,13 @@ function wordsText(w) {
  * replaces the default "Show raw words".
  */
 function rawBlock(content, label, open) {
-	var text = Array.isArray(content) ? wordsText(content) : String(content == null ? '' : content);
+	var body = Array.isArray(content) ? wordsText(content) : String(content == null ? '' : content);
 	if (!label)
 		label = Array.isArray(content)
 			? _('Show raw words (%d)').format(content.length) : _('Show raw words');
 	return E('details', { 'class': 'moca-raw', 'open': open ? '' : null }, [
-		E('summary', { 'style': 'cursor:pointer;color:#888;font-size:90%' }, label),
-		E('pre', { 'style': 'white-space:pre-wrap;word-break:break-all;margin:.3em 0;font-size:90%' }, text)
+		E('summary', { 'style': 'cursor:pointer;color:#888;font-size:90%' }, [ label ]),
+		E('pre', { 'style': 'white-space:pre-wrap;word-break:break-all;margin:.3em 0;font-size:90%' }, [ body ])
 	]);
 }
 
@@ -531,6 +539,7 @@ return baseclass.extend({
 	decCrc: decCrc,
 	fmrRates: fmrRates,
 
+	text: text,
 	kvTable: kvTable,
 	kvLines: kvLines,
 	wordsText: wordsText,

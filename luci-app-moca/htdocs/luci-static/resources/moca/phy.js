@@ -123,7 +123,7 @@ function linkQuality() {
 						mhz: chans.first ? chans.first + ch * 100 : 0 });
 				return node;
 			});
-			return { local: local, chans: chans, nodes: nodes };
+			return { local: local, chans: chans, nodes: nodes, ephy: ephy, raw: raw };
 		});
 	});
 }

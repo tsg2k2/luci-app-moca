@@ -62,7 +62,7 @@ function lowSnr(chs) {
 }
 
 function cell(v, warn) {
-	return E('td', { 'class': 'td', 'style': warn ? 'color:#c00;font-weight:bold' : '' }, v);
+	return E('td', { 'class': 'td', 'style': warn ? 'color:#c00;font-weight:bold' : '' }, mc.text(v));
 }
 
 function channelTable(n) {

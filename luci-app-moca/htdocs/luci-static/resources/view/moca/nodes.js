@@ -133,9 +133,11 @@ function decAggr(w) {
  * PDUs per aggregate (bits 8-15), 4 = MoCA 2.5 PDUs per aggregate. */
 function decDd(w) {
 	if (w.length < 8 || w[0] !== 0) return null;
-	var rows = [];
+	var rows = [], seen = {};
 	for (var i = 3; i < 8 && i < w.length; i++) {
 		var id = w[i] >>> 24, num = (w[i] >>> 8) & 0xff;
+		if (seen[id]) continue;		/* an unused attribute word is all zero, which reads as id 0 again */
+		seen[id] = true;
 		if (id === 0) rows.push([ _('Prioritised flows, in / out'), ((w[i] >>> 8) & 0xff) + ' / ' + (w[i] & 0xff) ]);
 		else if (id === 1) rows.push([ _('Packets per frame, MoCA 2.0'), String(num) ]);
 		else if (id === 4) rows.push([ _('Packets per frame, MoCA 2.5'), String(num) ]);
@@ -294,9 +296,9 @@ function mocaRun(c, node, vals) {
 /* The decoded rows, with the reply words collapsed under them. */
 function resultNode(res) {
 	if (res.err)
-		return E('span', { 'style': 'color:#c00' }, _('error: ') + res.err);
+		return E('span', { 'style': 'color:#c00' }, [ _('error: ') + res.err ]);
 	if (res.text)
-		return E('span', {}, res.text);
+		return E('span', {}, [ res.text ]);
 	var out = [];
 	if (res.rows && res.rows.length)
 		out.push(mc.kvLines(res.rows));
@@ -321,7 +323,7 @@ function isSecretRead(cmd) {
 	return !isNaN(id) && SECRET_READS.indexOf(id & 0xffff) >= 0;
 }
 
-/* Send a typed "<cmdid> [hex words]" and show the reply in el. */
+/* Send a typed command (number, then hex words) and show the reply in el. */
 function sendRaw(cmd, el) {
 	el.innerHTML = '';
 	if (isSecretRead(cmd)) {
@@ -337,11 +339,11 @@ function sendRaw(cmd, el) {
 function rawReplyNode(r) {
 	var p = mocaParse(r);
 	if (p.err)
-		return E('span', { 'style': 'color:#c00' }, _('error: ') + p.err);
+		return E('span', { 'style': 'color:#c00' }, [ _('error: ') + p.err ]);
 	return E('div', {}, [
 		E('div', { 'style': 'color:#888;font-size:90%' }, _('%d bytes').format(p.bytes)),
 		E('pre', { 'style': 'white-space:pre-wrap;word-break:break-all;margin:.3em 0;font-size:90%' },
-			mc.wordsText(p.words))
+			[ mc.wordsText(p.words) ])
 	]);
 }
 
@@ -574,9 +576,9 @@ function mocaNodeDialog(node, guid, who) {
 	});
 	panes.raw.appendChild(E('div', {}, [
 		E('p', { 'class': 'cbi-value-description' },
-			_('For experts: send "<command number> [hex words]" to the chip as typed (the node id is ' +
-			  'usually the first word). The reply is shown as 32-bit words, each line led by the ' +
-			  'number of its first word.')),
+			_('For experts: send a command number followed by its hex words to the chip as typed ' +
+			  '(the node id is usually the first word). The reply is shown as 32-bit words, each ' +
+			  'line led by the number of its first word.')),
 		rin, ' ', rbtn, rout ]));
 
 	var closeBtn = E('button', { 'class': 'cbi-button' }, _('Close'));
@@ -668,8 +670,8 @@ return view.extend({
 					/* device behind the node: adapter name, else DHCP host/ip */
 					var devName = adapter ? adapter.name
 						: (n.host || (id === who.self ? _('this router') : ''));
-					var devCell = [ E('span', {}, devName || '–') ];
-					if (n.ip) devCell.push(E('span', { 'style': 'color:#888' }, ' (' + n.ip + ')'));
+					var devCell = [ E('span', {}, [ devName || '–' ]) ];
+					if (n.ip) devCell.push(E('span', { 'style': 'color:#888' }, [ ' (' + n.ip + ')' ]));
 
 					/* the driver's own word (self / nc / peer) when the ids are not known */
 					var role = mc.roles(id, who);
@@ -681,10 +683,10 @@ return view.extend({
 					tbl.appendChild(E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td' }, String(id)),
 						E('td', { 'class': 'td' }, role.length ? role.join(', ') : _('node')),
-						E('td', { 'class': 'td' }, n.moca),
+						E('td', { 'class': 'td' }, [ n.moca ]),
 						E('td', { 'class': 'td' }, id === who.self ? '–'
 							: mc.num(n.tx || 0) + ' / ' + mc.mbps(n.rx || 0)),
-						E('td', { 'class': 'td', 'style': 'font-family:monospace' }, n.guid),
+						E('td', { 'class': 'td', 'style': 'font-family:monospace' }, [ n.guid ]),
 						E('td', { 'class': 'td' }, devCell),
 						E('td', { 'class': 'td' }, cell)
 					]));
@@ -767,9 +769,9 @@ return view.extend({
 				E('details', { 'style': 'margin-top:1.5em' }, [
 					E('summary', { 'style': 'cursor:pointer' }, _('Raw chip command (expert)')),
 					E('p', { 'class': 'cbi-value-description' },
-						_('Send "<command number> [hex words]" to the router\'s MoCA chip as typed, for example ' +
-						  '0x1010022 0x1 (link timing of node 1) or 0x1010009 (beacon power). The reply is ' +
-						  'shown as 32-bit words. The Details dialog shows the same commands decoded.')),
+						_('Send a command number followed by its hex words to the router\'s MoCA chip as typed, ' +
+						  'for example 0x1010022 0x1 (link timing of node 1) or 0x1010009 (beacon power). The ' +
+						  'reply is shown as 32-bit words. The Details dialog shows the same commands decoded.')),
 					cmdIn, ' ', cmdBtn, cmdOut
 				])
 			])
