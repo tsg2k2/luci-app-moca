@@ -34,7 +34,7 @@ var OVERVIEW = [
 	[ 'moca_security_enabled', _('Security'),
 	  function(v) { return (v == '1') ? _('enabled') : _('disabled'); } ],
 	[ 'moca_soc_health',       _('SoC health') ],
-	[ 'moca_frame_drops',      _('Frames dropped') ],
+	[ 'moca_frame_drops',      _('Frames lost on receive (CRC)') ],
 	[ 'moca_link_resets',      _('Link resets') ],
 	[ 'moca_admission_status', _('Last admission status') ]
 ];

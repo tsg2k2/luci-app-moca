@@ -22,7 +22,8 @@ return view.extend({
 
 		o = s.option(form.Flag, 'enabled', _('Manage MoCA settings'),
 			_('Push these settings to the SoC on boot and whenever they are saved. ' +
-			  'When disabled, the firmware defaults are used.'));
+			  'When disabled, the built-in values are used.'));
+		o.rmempty = false;
 
 		o = s.option(form.Flag, 'turbo_mode', _('Turbo mode'),
 			_('For a coax with exactly two MoCA nodes: less protocol overhead, ' +
@@ -43,6 +44,7 @@ return view.extend({
 
 		o = s.option(form.Flag, 'preferred_nc', _('Prefer Network Coordinator'),
 			_('Prefer this node to become the MoCA Network Coordinator.'));
+		o.rmempty = false;
 
 		o = s.option(form.ListValue, 'network_search', _('Network search'));
 		o.value('0', _('Off'));
@@ -51,11 +53,12 @@ return view.extend({
 
 		o = s.option(form.Flag, 'security_mode', _('Privacy'),
 			_('Enable MoCA link encryption.  All nodes must share the password.'));
+		o.rmempty = false;
 
 		o = s.option(form.Value, 'password', _('Privacy password'),
 			_('12–17 digits.  Required when privacy is enabled.'));
 		o.password = true;
-		o.datatype = 'and(uinteger,minlength(1),maxlength(17))';
+		o.datatype = 'and(uinteger,minlength(12),maxlength(17))';
 		o.depends('security_mode', '1');
 
 		o = s.option(form.ListValue, 'enhanced_privacy_mode', _('Enhanced privacy mode'),

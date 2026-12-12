@@ -74,6 +74,20 @@ function decAggr(w) {
 	for (var i = 0; i < 160; i++) { tf += w[i]; tp += (i + 1) * w[i]; rf += w[160 + i]; rp += (i + 1) * w[160 + i]; }
 	return 'TX ' + tp + ' pkts in ' + tf + ' frames | RX ' + rp + ' pkts in ' + rf + ' frames';
 }
+/* Device discovery: the node's own answer.  w1 >> 24 = nodes in the reply, then
+ * per node a header word and attribute words, id in the top byte: 1 = MoCA 2.0
+ * PDUs per aggregate (bits 8-15), 4 = MoCA 2.5 PDUs per aggregate. */
+function decDd(w) {
+	if (w.length < 8 || w[0] !== 0) return '';
+	var out = [];
+	for (var i = 3; i < 8 && i < w.length; i++) {
+		var id = w[i] >>> 24, num = (w[i] >>> 8) & 0xff;
+		if (id === 0) out.push('PQoS flows in/out ' + ((w[i] >>> 8) & 0xff) + '/' + (w[i] & 0xff));
+		else if (id === 1) out.push('MoCA 2.0: ' + num + ' packets per frame');
+		else if (id === 4) out.push('MoCA 2.5: ' + num + ' packets per frame');
+	}
+	return out.join(', ');
+}
 function decWord0(w) { return (w.length >= 1) ? ('= ' + w[0] + ' (0x' + w[0].toString(16) + ')') : ''; }
 function decSoc(w) {
 	if (w.length < 6) return '';
@@ -124,6 +138,7 @@ var MOCA_CMDS = [
 	{ g: 'phy', ov: 1, name: _('Net info'),  d: decNetInfo, b: function(n) { return ['0x1010016', mwHex(n)]; } },
 	{ g: 'phy', ov: 1, name: _('PHY node'),  d: decPhyNode, b: function(n) { return ['0x1010022', mwHex(n)]; } },
 	{ g: 'phy', ov: 1, name: _('FMR rates'), b: function(n) { return ['0x101001d', mwHex(1 << n), '0x2']; } },
+	{ g: 'phy', ov: 1, name: _('Aggregation limits'), d: decDd, b: function(n) { return ['0x101001e', mwHex(1 << n)]; } },
 	{ g: 'phy', name: _('PHY misc'),   d: decPhyMisc, b: function() { return ['0x1010024']; } },
 	{ g: 'phy', ov: 1, name: _('Tx profile'), d: decTxProf, b: function(n) { return ['0x1010020', mwHex(n), '0x21', '0x0']; } },
 	{ g: 'phy', ov: 1, name: _('Rx profile'), d: decRxProf, b: function(n) { return ['0x1010021', mwHex(n), '0x21', '0x0']; } },
@@ -161,6 +176,12 @@ var MOCA_CMDS = [
 	{ g: 'bridge', name: _('Mcast filter mode'), d: decWord0, b: function() { return ['0x1010027']; } },
 	{ g: 'bridge', name: _('List QoS flows'), b: function() { return ['0x1010043', '0x0', '0x0', '0x0', '0x0']; } }
 ];
+
+/* A command that takes no node is about this router's own chip. */
+function cmdLabel(c) {
+	return (c.special || (c.b && c.b.length >= 1)) ? c.name
+		: [ c.name, E('span', { 'style': 'color:#888' }, ' (' + _('this router') + ')') ];
+}
 
 function mocaRun(c, node, vals) {
 	if (c.special === 'reset')
@@ -274,13 +295,18 @@ function mocaNodeDialog(node, guid) {
 		MOCA_CMDS.filter(function(c) { return c.ov; }).forEach(function(c) {
 			var v = E('td', { 'class': 'td', 'style': 'font-family:monospace;word-break:break-all' }, '…');
 			ovTbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '24%' }, c.name), v ]));
+				E('td', { 'class': 'td left', 'width': '24%' }, cmdLabel(c)), v ]));
 			mocaRun(c, node, {}).then(function(s) { v.textContent = s; });
 		});
 	}
 	var refetch = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Re-fetch'));
 	refetch.addEventListener('click', loadOv);
-	panes.ov.appendChild(E('div', {}, [ refetch, ovTbl ]));
+	panes.ov.appendChild(E('div', {}, [
+		E('p', { 'class': 'cbi-value-description' },
+			_('This is the router\'s MoCA chip talking: its view of the link to this node, and rows ' +
+			  'marked "this router" about itself. Only "FMR rates" and "Aggregation limits" are ' +
+			  'answered by the node. What an adapter says about itself is on the Adapters page.')),
+		refetch, ovTbl ]));
 
 	var byg = {};
 	MOCA_CMDS.forEach(function(c) { (byg[c.g] = byg[c.g] || []).push(c); });
@@ -461,10 +487,10 @@ return view.extend({
 					cell.push(ctl);
 					if (adapter)
 						cell.push(E('a', {
-							'class': 'cbi-button cbi-button-neutral',
+							'class': 'cbi-button cbi-button-action',
 							'href': L.url('admin/network/moca/adapters'),
 							'title': adapter.name + ' @ ' + adapter.host
-						}, _('Manage (web)')));
+						}, _('Adapter page')));
 
 					/* device behind the node: adapter name, else DHCP host/ip */
 					var devName = adapter ? adapter.name
@@ -561,9 +587,10 @@ return view.extend({
 			E('h2', {}, _('Coax nodes (MoCA L2ME)')),
 			E('div', { 'class': 'cbi-section' }, [
 				E('p', { 'class': 'cbi-value-description' },
-					_('Every node on the coax as seen by the router\'s own MoCA chip — by ' +
-					  'GUID, no IP needed. Use Details for the per-node command console; a ' +
-					  'node matching a configured adapter also links to its web management.')),
+					_('Every node on the coax as the router\'s own MoCA chip sees it, by GUID. ' +
+					  'TX/RX are the router\'s rates to and from the node. Details opens the ' +
+					  'router\'s commands for that link; a node that is in the adapter ' +
+					  'inventory links to its own page.')),
 				refreshBtn, body,
 				E('h3', {}, _('Per-node PHY-rate matrix (Mbps)')),
 				E('p', { 'class': 'cbi-value-description' },
@@ -576,5 +603,9 @@ return view.extend({
 				cmdIn, ' ', cmdBtn, cmdOut
 			])
 		]);
-	}
+	},
+
+	handleSave: null,
+	handleSaveApply: null,
+	handleReset: null
 });

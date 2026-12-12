@@ -20,6 +20,31 @@ MOCA_TUNING="phy_margin phy_margin_nper phy_margin_vlper tpc_mode tpc_rate_50
 	mii_pause_pri policing_mode retx_priority tx_priority_per tlp_min tlp_max
 	turbo_mode num_channels strip_vlan_tag"
 
+# The plain options of the main section, also moca_cfg_<option>.
+MOCA_BASE="lof preferred_nc network_search security_mode beacon_tx_power
+	max_tx_power freq_band_mask"
+
+# The values the chip started with this boot.  An option that is cleared, or
+# "Manage MoCA settings" switched off, goes back to them.
+MOCA_DEFAULTS=/tmp/moca.defaults
+
+moca_save_defaults() {
+	local a
+	[ -e "$MOCA_DEFAULTS" ] && return 0
+	for a in $MOCA_BASE $MOCA_TUNING; do
+		echo "$a $(cat "$MOCA_DIR/moca_cfg_$a" 2>/dev/null)"
+	done > "$MOCA_DEFAULTS"
+}
+
+moca_default() {
+	awk -v a="$1" '$1 == a { print $2 }' "$MOCA_DEFAULTS" 2>/dev/null
+}
+
+# moca_stage_opt <option> <value>: the value, or the built-in one when empty
+moca_stage_opt() {
+	moca_stage "moca_cfg_$1" "${2:-$(moca_default "$1")}"
+}
+
 # MOCA_CHANGED is set to 1 by moca_stage* when a staged value differs from the
 # value already programmed in the driver, so we only re-initialise the SoC (a
 # multi-second coax drop) when the config actually changed.
@@ -130,11 +155,20 @@ moca_apply_config() {
 	config_load moca
 	config_get_bool enabled       settings enabled 0
 	MOCA_CHANGED=0
-	moca_stage_identity
+	moca_save_defaults
 	[ "$enabled" = 1 ] || {
+		# not managed: whatever was pushed earlier goes back to the built-in
+		# value (a paired privacy setting is kept by moca_stage_identity)
+		config_get_bool val settings mps_saved 0
+		for opt in $MOCA_BASE $MOCA_TUNING; do
+			[ "$val" = 1 ] && [ "$opt" = security_mode ] && continue
+			moca_stage_opt "$opt" ""
+		done
+		moca_stage_identity
 		moca_finish
 		return
 	}
+	moca_stage_identity
 
 	config_get lof            settings lof
 	config_get preferred_nc   settings preferred_nc
@@ -148,18 +182,18 @@ moca_apply_config() {
 	config_get max_tx_power   settings max_tx_power
 	config_get freq_band_mask settings freq_band_mask
 
-	moca_stage moca_cfg_lof            "$lof"
-	moca_stage moca_cfg_preferred_nc   "$preferred_nc"
-	moca_stage moca_cfg_network_search "$network_search"
-	moca_stage moca_cfg_security_mode  "$security_mode"
+	moca_stage_opt lof             "$lof"
+	moca_stage_opt preferred_nc    "$preferred_nc"
+	moca_stage_opt network_search  "$network_search"
+	moca_stage_opt security_mode   "$security_mode"
 	moca_stage moca_cfg_network_name   "$network_name"
 	moca_stage moca_cfg_enhanced_privacy_mode "$enhanced_privacy_mode"
-	moca_stage moca_cfg_beacon_tx_power "$beacon_tx_power"
-	moca_stage moca_cfg_max_tx_power   "$max_tx_power"
-	moca_stage moca_cfg_freq_band_mask "$freq_band_mask"
+	moca_stage_opt beacon_tx_power "$beacon_tx_power"
+	moca_stage_opt max_tx_power    "$max_tx_power"
+	moca_stage_opt freq_band_mask  "$freq_band_mask"
 	for opt in $MOCA_TUNING; do
 		config_get val settings "$opt"
-		moca_stage "moca_cfg_$opt" "$val"
+		moca_stage_opt "$opt" "$val"
 	done
 	moca_stage_profiles rlapm_profile
 	moca_stage_profiles sapm_profile
