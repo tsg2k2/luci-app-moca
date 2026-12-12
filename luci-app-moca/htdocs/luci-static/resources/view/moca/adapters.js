@@ -558,7 +558,7 @@ return view.extend({
 			  'interface. Credentials stay on the router.'));
 		var s = m.section(form.GridSection, 'adapter', _('Adapters'));
 		s.addremove = true;
-		s.anonymous = false;
+		s.anonymous = true;
 		s.nodescriptions = true;
 		var o;
 		o = s.option(form.Value, 'name', _('Name'));

@@ -302,6 +302,8 @@ var pickerSeq = 0;
  *   allowEmpty  an empty value is allowed and means the built-in bands
  *   builtin     text naming the built-in bands, shown with that choice
  *   allowNone   a selection without any band (mask 0) is valid (default true)
+ *   offer       mask of the bands to offer; a band outside it is shown only
+ *               while the stored value has it set (default all)
  */
 var BandPicker = ui.AbstractElement.extend({
 	__init__: function(value, options) {
@@ -310,6 +312,7 @@ var BandPicker = ui.AbstractElement.extend({
 			allowEmpty: false,
 			builtin: null,
 			allowNone: true,
+			offer: 0xff,
 			disabled: false
 		}, options);
 		this.raw = (value == null) ? '' : String(value).trim();
@@ -331,7 +334,7 @@ var BandPicker = ui.AbstractElement.extend({
 			frame.appendChild(this.modeEl);
 		}
 
-		this.listEl = E('div', { 'style': 'margin:.3em 0' });
+		this.listEl = E('div', { 'style': 'margin:.5em 0;max-width:56em' });
 		this.boxes = BANDS.map(function(b) {
 			var id = 'widget.%s.%d'.format(uid, b.bit);
 			var box = E('input', {
@@ -341,15 +344,11 @@ var BandPicker = ui.AbstractElement.extend({
 				'value': b.bit,
 				'disabled': o.disabled ? '' : null
 			});
-			self.listEl.appendChild(E('span', { 'class': 'cbi-checkbox' }, [
-				box,
-				E('label', { 'for': id }),
-				E('span', {
-					'style': 'cursor:pointer',
-					'click': function() { box.click(); }
-				}, [ ' ', bandLabel(b) ])
-			]));
-			self.listEl.appendChild(E('br'));
+			self.listEl.appendChild(E('label', {
+				'for': id,
+				'style': 'display:inline-block;min-width:18em;margin:.3em 0;' +
+					'cursor:pointer;white-space:nowrap'
+			}, [ box, ' ', bandLabel(b) ]));
 			return box;
 		});
 		frame.appendChild(this.listEl);
@@ -385,8 +384,11 @@ var BandPicker = ui.AbstractElement.extend({
 
 		if (this.modeEl)
 			this.modeEl.value = (this.raw === '') ? '' : 'set';
+		var offer = this.options.offer;
 		this.boxes.forEach(function(box, i) {
-			box.checked = (mask != null) && !!((mask >>> BANDS[i].bit) & 1);
+			var bit = 1 << BANDS[i].bit;
+			box.checked = (mask != null) && !!(mask & bit);
+			box.parentNode.style.display = ((offer & bit) || box.checked) ? 'inline-block' : 'none';
 		});
 		this.refresh();
 	},
@@ -472,6 +474,7 @@ var BandMask = form.Value.extend({
 			allowEmpty: (this.optional || this.rmempty),
 			builtin: this.builtin,
 			allowNone: (this.allowNone !== false),
+			offer: (this.offer != null) ? this.offer : 0xff,
 			disabled: (this.readonly != null) ? this.readonly : this.map.readonly
 		});
 

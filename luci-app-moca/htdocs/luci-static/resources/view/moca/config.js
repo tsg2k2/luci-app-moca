@@ -95,9 +95,13 @@ return view.extend({
 
 		o = s.taboption('basic', mc.BandMask, 'freq_band_mask', _('Frequency bands'),
 			_('The bands this node may run in. A home network normally uses D extended alone. ' +
+			  'D-low and D-high are the two halves of it: a network that runs in one half ' +
+			  'leaves the other half to a second network on the same coax, at a lower rate ' +
+			  'for both. This router\'s coax port carries the D bands only. ' +
 			  '(Chip term: frequency band mask.)'));
 		o.builtin = mc.bandText(1);
 		o.allowNone = false;
+		o.offer = 0x07;
 
 		o = s.taboption('basic', mc.UnitValue, 'lof', _('Channel frequency'),
 			_('Frequency of the channel the node starts on and sends its beacon on; use one inside ' +
