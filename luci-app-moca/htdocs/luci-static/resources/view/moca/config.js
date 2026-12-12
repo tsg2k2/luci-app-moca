@@ -97,21 +97,22 @@ return view.extend({
 		s.anonymous = true;
 
 		o = s.option(form.Value, 'phy_margin', _('PHY margin'),
-			_('Safety margin the receiver keeps when it chooses a bit rate. Raise it if ' +
-			  'Frames dropped on the Status page climbs under load; lower it for more ' +
-			  'speed on clean coax. The peers re-measure the link after a change.'));
+			_('Safety margin the receiver keeps when it chooses a bit rate, in steps of ' +
+			  'about 0.2 dB. Raise it if "Frames lost on receive" on the Status page ' +
+			  'climbs under load; with transmit power control on, a short coax needs ' +
+			  'about 17. The peers re-measure the link after a change.'));
 		o.datatype = 'range(0,255)';
-		o.placeholder = '16';
+		o.placeholder = '8';
 
 		o = s.option(form.Value, 'phy_margin_nper', _('PHY margin, NPER'),
 			_('Same, for the normal packet error rate profile.'));
 		o.datatype = 'range(0,255)';
-		o.placeholder = '16';
+		o.placeholder = '8';
 
 		o = s.option(form.Value, 'phy_margin_vlper', _('PHY margin, VLPER'),
 			_('Same, for the very low packet error rate profile.'));
 		o.datatype = 'range(0,255)';
-		o.placeholder = '17';
+		o.placeholder = '8';
 
 		o = s.option(form.Value, 'rlapm_band_mask', _('Receive-level margin bands'),
 			_('Bands that add margin by receive level (RLAPM): bit 0 = D, 1 = D-low, ' +
@@ -132,10 +133,14 @@ return view.extend({
 			_('"slot MHz threshold scstart offset:margin ...", slots 0-3, offsets 0-255, ' +
 			  'margin 255 turns a carrier off.'));
 
-		o = s.option(form.ListValue, 'tpc_mode', _('Transmit power control'));
-		o.value('', _('Built-in'));
-		o.value('0', '0');
-		o.value('1', '1');
+		o = s.option(form.ListValue, 'tpc_mode', _('Transmit power control'),
+			_('On: a sender is turned down, by up to 30 dB, until the target rate is ' +
+			  'just met. On a short coax that leaves the receiver no headroom and ' +
+			  'frames are lost, unless the PHY margin is raised. A link runs at full ' +
+			  'power when either end has it off.'));
+		o.value('', _('Built-in (off)'));
+		o.value('0', _('Off'));
+		o.value('1', _('On'));
 		o.value('2', '2');
 		o.value('3', '3');
 
