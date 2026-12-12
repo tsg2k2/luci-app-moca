@@ -980,36 +980,46 @@ ms_call() {
 	# root first (newer firmware enforces it; older firmware just ignores it).
 	reach_open "$host" "$mac" || { MS_ERR="no route to $host on $BR (another subnet needs the adapter's MAC)"; return; }
 
-	local tok=""
-	case "$path" in
-		*/GET) ;;
-		*)
-			if [ -z "$MS_JAR" ] || [ ! -s "$MS_JAR" ]; then
-				MS_JAR="/tmp/.moca_csrf.$$"
-				curl -s -m "$tmo" --interface "$BR" -c "$MS_JAR" -H "$(basic_hdr "$username:$password")" \
-					-o /dev/null "http://$host/" 2>/dev/null
-			fi
-			tok="$(awk '/csrf_token/{print $7}' "$MS_JAR" 2>/dev/null)"
-		;;
-	esac
+	# An adapter that has just restarted refuses the first call (400 to a
+	# write, 401 to a read) and takes the next one, so one refusal is retried
+	# with a fresh token.
+	local tok out code raw try=0
+	while :; do
+		tok=""
+		case "$path" in
+			*/GET) ;;
+			*)
+				if [ -z "$MS_JAR" ] || [ ! -s "$MS_JAR" ]; then
+					MS_JAR="/tmp/.moca_csrf.$$"
+					curl -s -m "$tmo" --interface "$BR" -c "$MS_JAR" -H "$(basic_hdr "$username:$password")" \
+						-o /dev/null "http://$host/" 2>/dev/null
+				fi
+				tok="$(awk '/csrf_token/{print $7}' "$MS_JAR" 2>/dev/null)"
+			;;
+		esac
 
-	# Build the curl argv via positional params (keeps the header's space safe).
-	set -- -s -m "$tmo" --interface "$BR" -w '___CODE___%{http_code}' \
-		-H "$(basic_hdr "$username:$password")" \
-		-H 'Content-Type: application/x-www-form-urlencoded' \
-		-H 'Accept: text/html, */*'
-	[ -n "$tok" ] && set -- "$@" -b "$MS_JAR" -H "X-CSRF-TOKEN: $tok"
-	set -- "$@" --data "$body" -X POST "http://$host/ms/$path"
+		# Build the curl argv via positional params (keeps the header's space safe).
+		set -- -s -m "$tmo" --interface "$BR" -w '___CODE___%{http_code}' \
+			-H "$(basic_hdr "$username:$password")" \
+			-H 'Content-Type: application/x-www-form-urlencoded' \
+			-H 'Accept: text/html, */*'
+		[ -n "$tok" ] && set -- "$@" -b "$MS_JAR" -H "X-CSRF-TOKEN: $tok"
+		set -- "$@" --data "$body" -X POST "http://$host/ms/$path"
 
-	# Split the body from the HTTP code with a literal token (ash has no $'\n').
-	local out code raw
-	out="$(curl "$@" 2>/dev/null)"
+		# Split the body from the HTTP code with a literal token (ash has no $'\n').
+		out="$(curl "$@" 2>/dev/null)"
+		code="${out##*___CODE___}"
+		raw="${out%%___CODE___*}"
+		[ -n "$code" ] || code=0
+		case "$code" in *[!0-9]*) code=0 ;; esac
+
+		case "$code" in 400|401|403) ;; *) break ;; esac
+		[ "$try" = 0 ] || break
+		try=1
+		[ -n "$MS_JAR" ] && rm -f "$MS_JAR"
+		sleep 1
+	done
 	reach_close "$host"
-
-	code="${out##*___CODE___}"
-	raw="${out%%___CODE___*}"
-	[ -n "$code" ] || code=0
-	case "$code" in *[!0-9]*) code=0 ;; esac
 
 	MS_CODE="$code"; MS_RAW="$raw"
 	[ "$code" = 0 ] && MS_ERR="no answer from $host"
