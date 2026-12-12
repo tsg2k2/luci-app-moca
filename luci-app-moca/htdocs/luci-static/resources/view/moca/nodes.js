@@ -4,6 +4,7 @@
 'require rpc';
 'require poll';
 'require moca.phy as phy';
+'require moca.common as mc';
 
 /*
  * Coax nodes — the whole MoCA network as seen by the router's own chip over
@@ -20,180 +21,328 @@ var callNodeCmd = rpc.declare({ object: 'moca', method: 'node_cmd',
 	params: [ 'cmd' ], expect: {} });
 var callList = rpc.declare({ object: 'moca', method: 'list', expect: { adapters: [] } });
 
-/* ---- per-node L2ME command console -------------------------------------- */
+/* ---- per-node chip command console ---------------------------------------
+ *
+ * Every command is shown decoded: a decoder turns the reply words into
+ * [ label, value ] rows with units.  The words themselves stay available
+ * under "Show raw words"; a reply without a decoder is only that.
+ */
 function mwHex(n) { return '0x' + (n >>> 0).toString(16); }
-function mwWords(a) {
-	return a.map(function(x) { return '0x' + ('00000000' + (x >>> 0).toString(16)).slice(-8); }).join(' ');
-}
 function mocaParse(r) {
 	if (!r || !r.resp) return { err: (r && r.error) || _('no response') };
 	var p = String(r.resp).trim().split(/\s+/);
 	return { bytes: parseInt(p[0], 10) || 0,
 		 words: p.slice(1).map(function(x) { return parseInt(x, 16) >>> 0; }) };
 }
-function decMac2(hi, lo) {
-	function b(v, s) { return ('0' + ((v >>> s) & 0xff).toString(16)).slice(-2); }
-	return [ b(hi,24), b(hi,16), b(hi,8), b(hi,0), b(lo,24), b(lo,16) ].join(':');
+
+/* "151,204 good, 12 bad (0.008 %)" */
+function goodBad(good, bad) {
+	return _('%s good, %s bad').format(mc.num(good), mc.badRate(bad, good));
 }
+/* "12 (0.5 %)": n as a share of total */
+function share(n, total) {
+	return mc.badRate(n, Math.max(total - n, 0));
+}
+
 function decNetInfo(w) {
-	if (w.length < 5) return '';
-	return 'GUID ' + decMac2(w[0], w[1]) + '   MoCA ' + ((w[4] >> 4) & 0xf) + '.' + (w[4] & 0xf);
+	if (w.length < 5) return null;
+	var i = phy.decNetInfo(w);
+	if (!i)
+		return [ [ _('GUID'), mc.mac(w[0], w[1]) ], [ _('MoCA version'), mc.mocaVersion(w[4]) ] ];
+	return [
+		[ _('GUID'), i.guid ],
+		[ _('MoCA version'), i.version ],
+		[ _('State'), i.state ],
+		[ _('Data frames received'), goodBad(i.rxDataGood, i.rxDataBad) ],
+		[ _('Data frames sent'), _('%s good, %s dropped').format(mc.num(i.txDataGood), mc.badRate(i.txDataDropped, i.txDataGood)) ],
+		[ _('Control frames received'), goodBad(i.rxCtlGood, i.rxCtlBad) ],
+		[ _('Control frames sent'), goodBad(i.txCtlGood, i.txCtlErr) ]
+	];
 }
-function decBeacon(w) { return (w.length >= 2) ? ('power=' + w[0] + '  backoff=' + w[1]) : ''; }
+function decBeacon(w) {
+	if (w.length < 2) return null;
+	return [ [ _('Power level'), String(w[0]) ], [ _('Backoff'), String(w[1]) ] ];
+}
 function decPhyNode(w) {
-	if (w.length < 5 || !w[0]) return '';
-	return 'freq offset=' + phy.s32(w[1]) + '  prop delay=' + phy.s32(w[3]) +
-		'  TX profiles=0x' + w[4].toString(16);
+	if (w.length < 5 || !w[0]) return null;
+	var delay = phy.s32(w[3]);
+	return [
+		[ _('Frequency offset'), _('%d (chip units)').format(phy.s32(w[1])) ],
+		[ _('Propagation delay'), delay < 0 ? _('not measured yet') : _('%d (chip units)').format(delay) ],
+		[ _('Valid transmit profiles'), _('mask 0x%x').format(w[4]) ]
+	];
+}
+function decFmr(w) {
+	var rates = mc.fmrRates(w), rows = [];
+	rates.forEach(function(r, to) {
+		if (r) rows.push([ _('To node %d').format(to), mc.mbps(r) ]);
+	});
+	return rows.length ? rows : null;
 }
 function decTxProf(w) {
 	var t = phy.decTx(w);
-	return t ? ('rate=' + Math.round(t.rate / 1e6) + ' Mbit/s  TX power=' + t.power + ' dBm (-' + t.reduction + ' dB)') : '';
+	if (!t) return null;
+	return [
+		[ _('Send rate'), mc.mbit(t.rate) ],
+		[ _('Send power'), _('%d dBm (turned down %d dB)').format(t.power, t.reduction) ]
+	];
 }
 function decRxProf(w) {
 	var r = phy.decRx(w);
-	return r ? ('rate=' + Math.round(r.rate / 1e6) + ' Mbit/s  RX power=' + r.power + ' dBm  SNR=' + r.snr + ' dB') : '';
+	if (!r) return null;
+	return [
+		[ _('Receive rate'), mc.mbit(r.rate) ],
+		[ _('Receive power'), mc.dbm(r.power) ],
+		[ _('Signal to noise'), mc.db(r.snr) ]
+	];
 }
-function decPhyMisc(w) { return (w.length >= 2) ? ('beacon channel ' + w[1] + ' MHz') : ''; }
+function decPhyMisc(w) { return (w.length >= 2) ? [ [ _('Beacon channel'), mc.mhz(w[1]) ] ] : null; }
 /* Frame stats: 6 blocks (TX, TX err, ?, RX, RX err, RX dropped) of 9 u64 counters
  * (MAP, RR, LCF, beacon, ACF, probe, Eth, OFDMA RR, OFDMA EVM). */
 function decFrames(w) {
-	if (w.length < 108) return '';
+	if (w.length < 108) return null;
 	function c(k, t) { return phy.u64(w, 2 * (9 * k + t)); }
 	function tot(k) { var s = 0; for (var t = 0; t < 9; t++) s += c(k, t); return s; }
-	return 'TX=' + tot(0) + ' err=' + tot(1) + ' | RX=' + tot(3) + ' err=' + tot(4) + ' dropped=' + tot(5);
+	return [
+		[ _('Frames sent'), mc.num(tot(0)) ],
+		[ _('Send errors'), mc.badRate(tot(1), tot(0)) ],
+		[ _('Frames received'), mc.num(tot(3)) ],
+		[ _('Receive errors'), mc.badRate(tot(4), tot(3)) ],
+		[ _('Dropped on receive'), mc.badRate(tot(5), tot(3)) ]
+	];
 }
 function decMacData(w) {
-	var out = [];
-	for (var n = 0; n < 16 && n < w.length; n++) if (w[n]) out.push('n' + n + '=' + w[n]);
-	return 'TX packets per node: ' + (out.length ? out.join(' ') : 'none');
+	var rows = [];
+	for (var n = 0; n < 16 && n < w.length; n++)
+		if (w[n]) rows.push([ _('To node %d').format(n), _('%s packets').format(mc.num(w[n])) ]);
+	return rows.length ? rows : [ [ _('Packets sent'), _('none') ] ];
 }
 /* Aggregation histograms: word i = frames carrying i+1 packets, TX 0..159, RX 160..319. */
 function decAggr(w) {
-	if (w.length < 320) return '';
+	if (w.length < 320) return null;
 	var tf = 0, tp = 0, rf = 0, rp = 0;
 	for (var i = 0; i < 160; i++) { tf += w[i]; tp += (i + 1) * w[i]; rf += w[160 + i]; rp += (i + 1) * w[160 + i]; }
-	return 'TX ' + tp + ' pkts in ' + tf + ' frames | RX ' + rp + ' pkts in ' + rf + ' frames';
+	function line(p, f) {
+		return _('%s packets in %s frames').format(mc.num(p), mc.num(f)) +
+			(f ? ', ' + _('%s per frame').format((p / f).toFixed(1)) : '');
+	}
+	return [ [ _('Sent'), line(tp, tf) ], [ _('Received'), line(rp, rf) ] ];
 }
 /* Device discovery: the node's own answer.  w1 >> 24 = nodes in the reply, then
  * per node a header word and attribute words, id in the top byte: 1 = MoCA 2.0
  * PDUs per aggregate (bits 8-15), 4 = MoCA 2.5 PDUs per aggregate. */
 function decDd(w) {
-	if (w.length < 8 || w[0] !== 0) return '';
-	var out = [];
+	if (w.length < 8 || w[0] !== 0) return null;
+	var rows = [];
 	for (var i = 3; i < 8 && i < w.length; i++) {
 		var id = w[i] >>> 24, num = (w[i] >>> 8) & 0xff;
-		if (id === 0) out.push('PQoS flows in/out ' + ((w[i] >>> 8) & 0xff) + '/' + (w[i] & 0xff));
-		else if (id === 1) out.push('MoCA 2.0: ' + num + ' packets per frame');
-		else if (id === 4) out.push('MoCA 2.5: ' + num + ' packets per frame');
+		if (id === 0) rows.push([ _('Prioritised flows, in / out'), ((w[i] >>> 8) & 0xff) + ' / ' + (w[i] & 0xff) ]);
+		else if (id === 1) rows.push([ _('Packets per frame, MoCA 2.0'), String(num) ]);
+		else if (id === 4) rows.push([ _('Packets per frame, MoCA 2.5'), String(num) ]);
 	}
-	return out.join(', ');
+	return rows.length ? rows : null;
 }
-function decWord0(w) { return (w.length >= 1) ? ('= ' + w[0] + ' (0x' + w[0].toString(16) + ')') : ''; }
+function decWord0(w) {
+	return (w.length >= 1) ? [ [ _('Reply'), '%d (0x%x)'.format(w[0], w[0]) ] ] : null;
+}
+function decMps(w) {
+	return (w.length >= 1) ? [ [ _('Pairing'), w[0] ? _('paired') : _('not paired') ] ] : null;
+}
 function decSoc(w) {
-	if (w.length < 6) return '';
-	return (w[0] === 1 ? 'healthy' : 'UNHEALTHY') + '  fatal=0x' + w[1].toString(16) +
-		'  bbTemp=' + w[4] + 'C  rfTemp=' + w[5] + 'C';
+	var s = mc.decSoc(w);
+	if (!s) return null;
+	return [
+		[ _('Health'), s.healthy ? _('OK') : _('FAULT, code 0x%x').format(s.fatal) ],
+		[ _('Baseband temperature'), mc.degC(s.bbTemp) ],
+		[ _('RF temperature'), mc.degC(s.rfTemp) ]
+	];
 }
-/* 64-bit counter: word[i] = high half, word[i+1] = low half (per the OEM decode) */
-function u64(w, i) { return (i + 1 < w.length) ? (w[i] * 4294967296 + w[i + 1]) : 0; }
-
 function decDataStats(w) {
-	if (w.length < 148) return '';
-	return 'TX pkt=' + u64(w, 0) + ' byte=' + u64(w, 2) + ' drop=' + u64(w, 4) +
-		' | RX pkt=' + u64(w, 142) + ' byte=' + u64(w, 144) + ' drop=' + u64(w, 146);
+	if (w.length < 148) return null;
+	function line(p, b) { return _('%s packets, %s bytes').format(mc.num(p), mc.num(b)); }
+	return [
+		[ _('Sent'), line(phy.u64(w, 0), phy.u64(w, 2)) ],
+		[ _('Dropped on send'), mc.badRate(phy.u64(w, 4), phy.u64(w, 0)) ],
+		[ _('Received'), line(phy.u64(w, 142), phy.u64(w, 144)) ],
+		[ _('Dropped on receive'), mc.badRate(phy.u64(w, 146), phy.u64(w, 142)) ]
+	];
 }
 function decL2me(w) {
-	if (w.length < 4) return '';
-	return 'issued=' + w[0] + ' ok=' + w[1] + ' timedout=' + w[2] + ' failed=' + w[3];
+	if (w.length < 4) return null;
+	return [
+		[ _('Started'), mc.num(w[0]) ],
+		[ _('Completed'), mc.num(w[1]) ],
+		[ _('Timed out'), share(w[2], w[0]) ],
+		[ _('Failed'), share(w[3], w[0]) ]
+	];
 }
+/* MMK = MAC management key, PMK = privacy management key, TEK = traffic encryption key */
 function decSec(w) {
-	if (w.length < 9) return '';
-	return 'clear=' + w[0] + ' MMK=' + w[2] + ' PMK=' + w[3] + ' TEK=' + w[4] +
-		'  (auth: MMK=' + w[6] + ' PMK=' + w[7] + ' TEK=' + w[8] + ')';
+	if (w.length < 9) return null;
+	return [
+		[ _('Unencrypted'), mc.num(w[0]) ],
+		[ _('Management key (MMK)'), mc.num(w[2]) ],
+		[ _('Privacy management key (PMK)'), mc.num(w[3]) ],
+		[ _('Traffic key (TEK)'), mc.num(w[4]) ],
+		[ _('Authenticated, MMK / PMK / TEK'), mc.num(w[6]) + ' / ' + mc.num(w[7]) + ' / ' + mc.num(w[8]) ]
+	];
 }
-function decFrag(w) { return 'rx=' + (w[0] || 0) + '  tx=' + (w[1] || 0); }
+function decFrag(w) {
+	return [ [ _('Fragments received'), mc.num(w[0] || 0) ], [ _('Fragments sent'), mc.num(w[1] || 0) ] ];
+}
+/* Only the two coax CRC counters are certain; the rest stays in the raw words. */
 function decEcb(w) {
-	if (w.length < 18) return '';
-	return 'MoCA TXdrop=' + w[8] + ' RXunclass=' + w[9] +
-		' SGMII0(rxbad=' + w[10] + ' txdma=' + w[11] + ')' +
-		' RxAPDUcrc=' + (w[15] || 0) + ' RxPDUcrc=' + (w[16] || 0) + ' TxDrop=' + (w[17] || 0);
+	var c = mc.decCrc(w);
+	if (!c) return null;
+	return [
+		[ _('Receive CRC failures, aggregated frames'), mc.num(c.aggregate) ],
+		[ _('Receive CRC failures, single frames'), mc.num(c.frame) ]
+	];
 }
 function decEphy(w) {
-	if (w.length < 12) return '';
-	return 'in=' + w[2] + ' out=' + w[8] + ' dropped=' + w[10];
+	var e = mc.decEphy(w);
+	if (!e) return null;
+	return [
+		[ _('In from the Ethernet side'), mc.frames(e.in) ],
+		[ _('Out to the Ethernet side'), mc.frames(e.out) ],
+		[ _('Lost on the way out'), mc.badRate(e.lost, e.out) ]
+	];
 }
 function decRetx(w) {
-	var out = [];
+	var rows = [];
 	for (var n = 0; n < 16 && (n * 2 + 1) < w.length; n++)
-		if (w[n*2] || w[n*2+1]) out.push('n' + n + '(retx=' + w[n*2] + ' to=' + w[n*2+1] + ')');
-	return out.length ? out.join(' ') : 'none';
+		if (w[n*2] || w[n*2+1])
+			rows.push([ _('Node %d').format(n),
+				_('%s retransmitted, %s timed out').format(mc.num(w[n*2]), mc.num(w[n*2+1])) ]);
+	return rows.length ? rows : [ [ _('Retransmissions'), _('none') ] ];
 }
 
 var MOCA_GROUPS = {
-	phy: _('PHY / link'), stats: _('Statistics'), power: _('Power'),
+	phy: _('Link'), stats: _('Statistics'), power: _('Power'),
 	manage: _('Management'), security: _('Security'), bridge: _('Switch / bridge')
 };
 
+/* name = what it shows, t = the chip's name for the command (tooltip) */
 var MOCA_CMDS = [
-	{ g: 'phy', ov: 1, name: _('Net info'),  d: decNetInfo, b: function(n) { return ['0x1010016', mwHex(n)]; } },
-	{ g: 'phy', ov: 1, name: _('PHY node'),  d: decPhyNode, b: function(n) { return ['0x1010022', mwHex(n)]; } },
-	{ g: 'phy', ov: 1, name: _('FMR rates'), b: function(n) { return ['0x101001d', mwHex(1 << n), '0x2']; } },
-	{ g: 'phy', ov: 1, name: _('Aggregation limits'), d: decDd, b: function(n) { return ['0x101001e', mwHex(1 << n)]; } },
-	{ g: 'phy', name: _('PHY misc'),   d: decPhyMisc, b: function() { return ['0x1010024']; } },
-	{ g: 'phy', ov: 1, name: _('Tx profile'), d: decTxProf, b: function(n) { return ['0x1010020', mwHex(n), '0x21', '0x0']; } },
-	{ g: 'phy', ov: 1, name: _('Rx profile'), d: decRxProf, b: function(n) { return ['0x1010021', mwHex(n), '0x21', '0x0']; } },
-	{ g: 'stats', ov: 1, name: _('Data stats'), d: decDataStats, b: function(n) { return ['0x101000b', mwHex(n)]; } },
-	{ g: 'stats', ov: 1, name: _('L2ME stats'), d: decL2me, b: function() { return ['0x1010056', '0x0']; } },
-	{ g: 'stats', name: _('MAC data stats'), d: decMacData, b: function() { return ['0x101007e', '0x0']; } },
-	{ g: 'stats', name: _('Aggregate stats'), d: decAggr, b: function() { return ['0x1010010', '0x0']; } },
-	{ g: 'stats', name: _('Frame stats'), d: decFrames, b: function() { return ['0x1010014', '0x0']; } },
-	{ g: 'stats', name: _('Retransmit stats'),  d: decRetx, b: function() { return ['0x1010026', '0x0']; } },
-	{ g: 'stats', name: _('Fragmentation stats'), d: decFrag, b: function() { return ['0x1010054', '0x0']; } },
-	{ g: 'stats', name: _('ECB stats'),         d: decEcb, b: function() { return ['0x1010093', '0x0']; } },
-	{ g: 'stats', name: _('ePHY stats'), d: decEphy, b: function() { return ['0x1010013', '0x0']; } },
-	{ g: 'power', ov: 1, name: _('Beacon power'), d: decBeacon, b: function() { return ['0x1010009']; } },
-	{ g: 'power', name: _('Set beacon power'), danger: 1,
-	  i: [ { k: 'p', l: _('Power'), def: '10' }, { k: 'q', l: _('Backoff'), def: '0' } ],
+	{ g: 'phy', ov: 1, name: _('Identity and frame counters'), t: 'GetNetInfo', d: decNetInfo, b: function(n) { return ['0x1010016', mwHex(n)]; } },
+	{ g: 'phy', ov: 1, name: _('Link timing'), t: 'GetPhyNode', d: decPhyNode, b: function(n) { return ['0x1010022', mwHex(n)]; } },
+	{ g: 'phy', ov: 1, name: _('Rates from this node'), t: 'GetFmrInfo (FMR)', d: decFmr, b: function(n) { return ['0x101001d', mwHex(1 << n), '0x2']; } },
+	{ g: 'phy', ov: 1, name: _('Aggregation limits'), t: 'GetDdInfo', d: decDd, b: function(n) { return ['0x101001e', mwHex(1 << n)]; } },
+	{ g: 'phy', name: _('Beacon channel'), t: 'GetPhyMisc', d: decPhyMisc, b: function() { return ['0x1010024']; } },
+	{ g: 'phy', ov: 1, name: _('Send profile, first channel'), t: 'GetPhyTxProfile', d: decTxProf, b: function(n) { return ['0x1010020', mwHex(n), '0x21', '0x0']; } },
+	{ g: 'phy', ov: 1, name: _('Receive profile, first channel'), t: 'GetPhyRxProfile', d: decRxProf, b: function(n) { return ['0x1010021', mwHex(n), '0x21', '0x0']; } },
+	{ g: 'stats', ov: 1, name: _('Data packets'), t: 'GetDataStats', d: decDataStats, b: function(n) { return ['0x101000b', mwHex(n)]; } },
+	{ g: 'stats', ov: 1, name: _('Management transactions'), t: 'GetL2meStats', d: decL2me, b: function() { return ['0x1010056', '0x0']; } },
+	{ g: 'stats', name: _('Packets sent per node'), t: 'GetMacDataStats', d: decMacData, b: function() { return ['0x101007e', '0x0']; } },
+	{ g: 'stats', name: _('Packets per frame'), t: 'GetAggrStats', d: decAggr, b: function() { return ['0x1010010', '0x0']; } },
+	{ g: 'stats', name: _('Coax frames'), t: 'GetFrameStats', d: decFrames, b: function() { return ['0x1010014', '0x0']; } },
+	{ g: 'stats', name: _('Retransmissions'), t: 'GetRetxStats', d: decRetx, b: function() { return ['0x1010026', '0x0']; } },
+	{ g: 'stats', name: _('Fragmentation'), t: 'GetFragStats', d: decFrag, b: function() { return ['0x1010054', '0x0']; } },
+	{ g: 'stats', name: _('Coax CRC failures'), t: 'GetEcbStats', d: decEcb, b: function() { return ['0x1010093', '0x0']; } },
+	{ g: 'stats', name: _('Ethernet side frames'), t: 'GetEphyStats', d: decEphy, b: function() { return ['0x1010013', '0x0']; } },
+	{ g: 'power', ov: 1, name: _('Beacon power'), t: 'GetBeaconPower', d: decBeacon, b: function() { return ['0x1010009']; } },
+	{ g: 'power', name: _('Set beacon power'), t: 'SetBeaconPower', danger: 1,
+	  i: [ { k: 'p', l: _('Power level'), def: '10' }, { k: 'q', l: _('Backoff'), def: '0' } ],
 	  b: function(n, v) { return ['0x1010008', mwHex(+v.p), mwHex(+v.q)]; } },
-	{ g: 'power', name: _('Power-mode caps'),  d: decWord0, b: function() { return ['0x1010032']; } },
-	{ g: 'power', name: _('Power-mode state'), d: decWord0, b: function(n) { return ['0x1010033', mwHex(n)]; } },
-	{ g: 'power', name: _('MPS state'),        d: decWord0, b: function() { return ['0x1010092']; } },
-	{ g: 'power', name: _('Sleep'), danger: 1, i: [ { k: 'd', l: _('State (1-3)'), def: '1' } ],
+	{ g: 'power', name: _('Power-saving capabilities'), t: 'GetPmCaps', d: decWord0, b: function() { return ['0x1010032']; } },
+	{ g: 'power', name: _('Power-saving state'), t: 'QueryPmState', d: decWord0, b: function(n) { return ['0x1010033', mwHex(n)]; } },
+	{ g: 'power', name: _('Push-button pairing state'), t: 'GetMpsState', d: decMps, b: function() { return ['0x1010092']; } },
+	{ g: 'power', name: _('Sleep'), t: 'Sleep', danger: 1, i: [ { k: 'd', l: _('State (1-3)'), def: '1' } ],
 	  b: function(n, v) { return ['0x1010030', mwHex(+v.d)]; } },
-	{ g: 'power', name: _('Wake'),             b: function() { return ['0x1010031', '0x0']; } },
-	{ g: 'manage', ov: 1, name: _('SoC status'), d: decSoc, b: function() { return ['0x1010001']; } },
-	{ g: 'manage', name: _('Reset node'), danger: 1, special: 'reset', i: [ { k: 's', l: _('Delay s'), def: '0' } ] },
-	{ g: 'manage', name: _('Request NC handoff'), danger: 1, b: function(n) { return ['0x1010019', mwHex(n), '0x0']; } },
-	{ g: 'manage', name: _('Request NMS'), danger: 1, b: function(n) { return ['0x101001b', mwHex(n)]; } },
-	{ g: 'security', name: _('Security stats'), d: decSec, b: function() { return ['0x1010052', '0x0']; } },
-	{ g: 'security', name: _('Enhanced security'), b: function() { return ['0x101005f']; } },
-	{ g: 'security', name: _('Energy detect'),   b: function() { return ['0x1010059']; } },
-	{ g: 'bridge', name: _('Switch table'),  b: function(n) { return ['0x1010071', mwHex(n), '0x0']; } },
-	{ g: 'bridge', name: _('Switch stats'),  b: function() { return ['0x1010072', '0x0']; } },
-	{ g: 'bridge', name: _('Switch config'), b: function(n) { return ['0x1010073', mwHex(n)]; } },
-	{ g: 'bridge', name: _('Bridge stats'),  b: function() { return ['0x1010011', '0x0']; } },
-	{ g: 'bridge', name: _('Bridge table'),  b: function(n) { return ['0x1010012', mwHex(n), '0x0']; } },
-	{ g: 'bridge', name: _('Mcast filter mode'), d: decWord0, b: function() { return ['0x1010027']; } },
-	{ g: 'bridge', name: _('List QoS flows'), b: function() { return ['0x1010043', '0x0', '0x0', '0x0', '0x0']; } }
+	{ g: 'power', name: _('Wake'), t: 'Wake', b: function() { return ['0x1010031', '0x0']; } },
+	{ g: 'manage', ov: 1, name: _('Chip health'), t: 'GetSocStatus', d: decSoc, b: function() { return ['0x1010001']; } },
+	{ g: 'manage', name: _('Reset node'), t: 'IssueMocaReset', danger: 1, special: 'reset', i: [ { k: 's', l: _('Delay (seconds)'), def: '0' } ] },
+	{ g: 'manage', name: _('Hand the coordinator role over'), t: 'RequestHandoff', danger: 1, b: function(n) { return ['0x1010019', mwHex(n), '0x0']; } },
+	{ g: 'manage', name: _('Request NMS'), t: 'RequestNms', danger: 1, b: function(n) { return ['0x101001b', mwHex(n)]; } },
+	{ g: 'security', name: _('Encryption counters'), t: 'GetSecStats', d: decSec, b: function() { return ['0x1010052', '0x0']; } },
+	{ g: 'security', name: _('Energy detect'), t: 'GetEndetStatus', b: function() { return ['0x1010059']; } },
+	{ g: 'bridge', name: _('Switch table'), t: 'GetSwitchTable', b: function(n) { return ['0x1010071', mwHex(n), '0x0']; } },
+	{ g: 'bridge', name: _('Switch counters'), t: 'GetSwitchStats', b: function() { return ['0x1010072', '0x0']; } },
+	{ g: 'bridge', name: _('Switch settings'), t: 'GetSwitchConfig', b: function(n) { return ['0x1010073', mwHex(n)]; } },
+	{ g: 'bridge', name: _('Bridge counters'), t: 'GetBridgeStats', b: function() { return ['0x1010011', '0x0']; } },
+	{ g: 'bridge', name: _('Bridge table'), t: 'GetBridgeTable', b: function(n) { return ['0x1010012', mwHex(n), '0x0']; } },
+	{ g: 'bridge', name: _('Multicast filter mode'), t: 'GetMcastFilterMode', d: decWord0, b: function() { return ['0x1010027']; } },
+	{ g: 'bridge', name: _('Prioritised flows'), t: 'ListFlows', b: function() { return ['0x1010043', '0x0', '0x0', '0x0', '0x0']; } }
 ];
+
+/* the chip's own name for the command and its number, for the tooltip */
+function cmdTerm(c) {
+	return c.t + (c.b ? ' ' + c.b(0, { p: 0, q: 0, d: 0 })[0] : '');
+}
 
 /* A command that takes no node is about this router's own chip. */
 function cmdLabel(c) {
-	return (c.special || (c.b && c.b.length >= 1)) ? c.name
-		: [ c.name, E('span', { 'style': 'color:#888' }, ' (' + _('this router') + ')') ];
+	var label = E('span', { 'title': cmdTerm(c) }, c.name);
+	return (c.special || (c.b && c.b.length >= 1)) ? label
+		: [ label, E('span', { 'style': 'color:#888' }, ' (' + _('this router') + ')') ];
 }
 
+/* Resolves to { err } | { text } | { rows, words, bytes }. */
 function mocaRun(c, node, vals) {
 	if (c.special === 'reset')
 		return callNodeReset('0x' + (1 << node).toString(16), (vals && vals.s) || '0').then(function(r) {
-			return (r && r.ok) ? _('reset issued') : (_('error: ') + ((r && r.error) || '?'));
+			return (r && r.ok) ? { text: _('reset issued') } : { err: (r && r.error) || '?' };
 		});
 	return callNodeCmd(c.b(node, vals || {}).join(' ')).then(function(r) {
 		var p = mocaParse(r);
-		if (p.err) return _('error: ') + p.err;
-		var dec = c.d ? c.d(p.words) : (p.words.length === 1 ? decWord0(p.words) : '');
-		return (dec ? dec + '   ' : '') + '[' + p.bytes + 'B] ' + mwWords(p.words);
+		if (p.err) return { err: p.err };
+		var rows = c.d ? c.d(p.words) : (p.words.length === 1 ? decWord0(p.words) : null);
+		return { rows: rows, words: p.words, bytes: p.bytes };
 	});
+}
+
+/* The decoded rows, with the reply words collapsed under them. */
+function resultNode(res) {
+	if (res.err)
+		return E('span', { 'style': 'color:#c00' }, _('error: ') + res.err);
+	if (res.text)
+		return E('span', {}, res.text);
+	var out = [];
+	if (res.rows && res.rows.length)
+		out.push(mc.kvLines(res.rows));
+	else if (!res.words.length)
+		out.push(E('em', {}, _('empty reply')));
+	if (res.words.length)
+		out.push(mc.rawBlock(res.words, (res.rows && res.rows.length)
+			? _('Show raw words (%d bytes)').format(res.bytes)
+			: _('Not decoded: show raw words (%d bytes)').format(res.bytes)));
+	return E('div', {}, out);
+}
+
+/*
+ * The coax passwords are write-only: the three commands that read them back
+ * from the chip (privacy password, security info, enhanced security info)
+ * are not sent from this page.  The chip looks only at the low 16 bits.
+ */
+var SECRET_READS = [ 0x50, 0x51, 0x5f ];
+
+function isSecretRead(cmd) {
+	var id = parseInt(String(cmd).trim().split(/\s+/)[0], 16);
+	return !isNaN(id) && SECRET_READS.indexOf(id & 0xffff) >= 0;
+}
+
+/* Send a typed "<cmdid> [hex words]" and show the reply in el. */
+function sendRaw(cmd, el) {
+	el.innerHTML = '';
+	if (isSecretRead(cmd)) {
+		el.appendChild(E('span', { 'style': 'color:#c00' },
+			_('Not sent: this command reads a coax password back, and passwords are write-only here.')));
+		return;
+	}
+	el.textContent = '…';
+	callNodeCmd(cmd).then(function(r) { setResult(el, rawReplyNode(r)); });
+}
+
+/* A typed command's reply: byte count and the words, index first. */
+function rawReplyNode(r) {
+	var p = mocaParse(r);
+	if (p.err)
+		return E('span', { 'style': 'color:#c00' }, _('error: ') + p.err);
+	return E('div', {}, [
+		E('div', { 'style': 'color:#888;font-size:90%' }, _('%d bytes').format(p.bytes)),
+		E('pre', { 'style': 'white-space:pre-wrap;word-break:break-all;margin:.3em 0;font-size:90%' },
+			mc.wordsText(p.words))
+	]);
 }
 
 /* Bit loading of one channel as an SVG column chart, 0..10 bits. */
@@ -266,7 +415,12 @@ function specChart(pts, title) {
 	return E('div', { 'style': 'margin:.6em 0' }, [ E('div', { 'style': 'font-size:90%' }, title), svg ]);
 }
 
-function mocaNodeDialog(node, guid) {
+function setResult(el, res) {
+	el.innerHTML = '';
+	el.appendChild(res);
+}
+
+function mocaNodeDialog(node, guid, who) {
 	var content = E('div');
 	var tabBar = E('ul', { 'class': 'cbi-tabmenu' });
 	var panes = {}, links = {};
@@ -293,10 +447,10 @@ function mocaNodeDialog(node, guid) {
 	function loadOv() {
 		ovTbl.innerHTML = '';
 		MOCA_CMDS.filter(function(c) { return c.ov; }).forEach(function(c) {
-			var v = E('td', { 'class': 'td', 'style': 'font-family:monospace;word-break:break-all' }, '…');
+			var v = E('td', { 'class': 'td left' }, '…');
 			ovTbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '24%' }, cmdLabel(c)), v ]));
-			mocaRun(c, node, {}).then(function(s) { v.textContent = s; });
+				E('td', { 'class': 'td left', 'width': '28%' }, cmdLabel(c)), v ]));
+			mocaRun(c, node, {}).then(function(res) { setResult(v, resultNode(res)); });
 		});
 	}
 	var refetch = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Re-fetch'));
@@ -304,8 +458,9 @@ function mocaNodeDialog(node, guid) {
 	panes.ov.appendChild(E('div', {}, [
 		E('p', { 'class': 'cbi-value-description' },
 			_('This is the router\'s MoCA chip talking: its view of the link to this node, and rows ' +
-			  'marked "this router" about itself. Only "FMR rates" and "Aggregation limits" are ' +
-			  'answered by the node. What an adapter says about itself is on the Adapters page.')),
+			  'marked "this router" about itself. Only "Rates from this node" and "Aggregation limits" ' +
+			  'are answered by the node. What an adapter says about itself is on the Adapters page. ' +
+			  'Hover over a name for the chip\'s own term; the reply words are under "Show raw words".')),
 		refetch, ovTbl ]));
 
 	var byg = {};
@@ -321,19 +476,19 @@ function mocaNodeDialog(node, guid) {
 				inputs[inp.k] = el;
 				ctrls.push(E('span', { 'style': 'margin-right:.6em' }, [ inp.l + ' ', el ]));
 			});
-			var out = E('span', { 'style': 'font-family:monospace;margin-left:.5em;word-break:break-all' });
+			var out = E('div', { 'style': 'margin-top:.2em' });
 			var btn = E('button', { 'class': 'cbi-button ' +
 				(c.danger ? 'cbi-button-negative' : 'cbi-button-action'),
-				'style': 'min-width:11em' }, c.name);
+				'style': 'min-width:11em', 'title': cmdTerm(c) }, c.name);
 			btn.addEventListener('click', function() {
 				var vals = {};
 				Object.keys(inputs).forEach(function(k) { vals[k] = inputs[k].value; });
 				out.textContent = '…';
-				mocaRun(c, node, vals).then(function(s) { out.textContent = s; });
+				mocaRun(c, node, vals).then(function(res) { setResult(out, resultNode(res)); });
 			});
 			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td', 'style': 'white-space:nowrap' }, [ btn ]),
-				E('td', { 'class': 'td' }, ctrls.concat([ out ]))
+				E('td', { 'class': 'td', 'style': 'white-space:nowrap;vertical-align:top' }, [ btn ]),
+				E('td', { 'class': 'td left' }, ctrls.concat([ out ]))
 			]));
 		});
 		panes[g].appendChild(tbl);
@@ -410,29 +565,37 @@ function mocaNodeDialog(node, guid) {
 	addTab('raw', _('Raw command'));
 	var rin = E('input', { 'type': 'text', 'class': 'cbi-input-text',
 		'style': 'width:24em', 'placeholder': '0x1010022 ' + mwHex(node) });
-	var rout = E('span', { 'style': 'font-family:monospace;margin-left:.5em;word-break:break-all' });
+	var rout = E('div', { 'style': 'margin-top:.4em' });
 	var rbtn = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Send'));
 	rbtn.addEventListener('click', function() {
 		var v = (rin.value || '').trim();
 		if (!v) return;
-		rout.textContent = '…';
-		callNodeCmd(v).then(function(r) { rout.textContent = (r && r.resp) || (r && r.error) || '?'; });
+		sendRaw(v, rout);
 	});
 	panes.raw.appendChild(E('div', {}, [
 		E('p', { 'class': 'cbi-value-description' },
-			_('Send a raw "<cmdid> [hex words]" to the SoC (the node id is usually word 0).')),
+			_('For experts: send "<command number> [hex words]" to the chip as typed (the node id is ' +
+			  'usually the first word). The reply is shown as 32-bit words, each line led by the ' +
+			  'number of its first word.')),
 		rin, ' ', rbtn, rout ]));
 
 	var closeBtn = E('button', { 'class': 'cbi-button' }, _('Close'));
 	closeBtn.addEventListener('click', ui.hideModal);
 
-	ui.showModal(_('Node %d — %s').format(node, guid || ''), [
+	var what = mc.roles(node, who || {});
+	ui.showModal(_('Node %d — %s').format(node, guid || '') + (what.length ? ' (' + what.join(', ') + ')' : ''), [
 		tabBar, content, E('div', { 'class': 'right' }, [ closeBtn ])
 	]);
 
 	panes.ov.style.display = '';
 	links.ov.classList.add('cbi-tab');
 	loadOv();
+}
+
+/* This router's own word on who coordinates: read access, no node involved. */
+function readLocal() {
+	return phy.run([ '0x1010015' ]).then(function(r) { return phy.decLocal(r[0]); })
+		.catch(function() { return null; });
 }
 
 return view.extend({
@@ -450,15 +613,25 @@ return view.extend({
 
 		var body = E('div');
 
+		/* who is who, from the census and the chip's local info */
+		function whoIs(c, local) {
+			var self = parseInt(c && c.self, 10), nc = parseInt(c && c.nc, 10);
+			return {
+				self: isNaN(self) ? null : self,
+				nc: isNaN(nc) ? null : nc,
+				backupNc: local ? local.backupNc : null
+			};
+		}
+
 		function loadCoax(quiet) {
 			if (!quiet || !body.firstChild) {
 				body.innerHTML = '';
 				body.appendChild(E('em', {}, _('Reading coax node table…')));
 			}
-			return callCensus().then(function(c) {
+			return Promise.all([ callCensus(), readLocal() ]).then(function(res) {
+				var c = res[0];
 				var nodes = (c && c.nodes) || [];
-				var self = parseInt(c && c.self, 10);
-				var ncId = parseInt(c && c.nc, 10);
+				var who = whoIs(c, res[1]);
 				body.innerHTML = '';
 				if (!nodes.length) {
 					body.appendChild(E('p', { 'class': 'cbi-value-description' },
@@ -469,8 +642,8 @@ return view.extend({
 					E('tr', { 'class': 'tr table-titles' }, [
 						E('th', { 'class': 'th' }, _('Node')),
 						E('th', { 'class': 'th' }, _('Role')),
-						E('th', { 'class': 'th' }, _('MoCA')),
-						E('th', { 'class': 'th' }, _('TX/RX Mbps')),
+						E('th', { 'class': 'th' }, _('MoCA version')),
+						E('th', { 'class': 'th' }, _('Rate to / from the node')),
 						E('th', { 'class': 'th' }, _('GUID')),
 						E('th', { 'class': 'th' }, _('Device')),
 						E('th', { 'class': 'th' }, _('Actions'))
@@ -483,7 +656,7 @@ return view.extend({
 
 					var ctl = E('button', { 'class': 'cbi-button cbi-button-action',
 						'style': 'margin-right:.4em' }, _('Details'));
-					ctl.addEventListener('click', function() { mocaNodeDialog(id, n.guid); });
+					ctl.addEventListener('click', function() { mocaNodeDialog(id, n.guid, who); });
 					cell.push(ctl);
 					if (adapter)
 						cell.push(E('a', {
@@ -494,15 +667,23 @@ return view.extend({
 
 					/* device behind the node: adapter name, else DHCP host/ip */
 					var devName = adapter ? adapter.name
-						: (n.host || (id === self ? _('this router') : ''));
+						: (n.host || (id === who.self ? _('this router') : ''));
 					var devCell = [ E('span', {}, devName || '–') ];
 					if (n.ip) devCell.push(E('span', { 'style': 'color:#888' }, ' (' + n.ip + ')'));
 
+					/* the driver's own word (self / nc / peer) when the ids are not known */
+					var role = mc.roles(id, who);
+					if (!role.length && n.role === 'nc')
+						role.push(_('coordinator'));
+					if (!role.length && n.role === 'self')
+						role.push(_('this router'));
+
 					tbl.appendChild(E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td' }, String(id)),
-						E('td', { 'class': 'td' }, n.role + (id === ncId ? ' ★' : '')),
+						E('td', { 'class': 'td' }, role.length ? role.join(', ') : _('node')),
 						E('td', { 'class': 'td' }, n.moca),
-						E('td', { 'class': 'td' }, (n.tx || '0') + '/' + (n.rx || '0')),
+						E('td', { 'class': 'td' }, id === who.self ? '–'
+							: mc.num(n.tx || 0) + ' / ' + mc.mbps(n.rx || 0)),
 						E('td', { 'class': 'td', 'style': 'font-family:monospace' }, n.guid),
 						E('td', { 'class': 'td' }, devCell),
 						E('td', { 'class': 'td' }, cell)
@@ -521,50 +702,37 @@ return view.extend({
 
 		var cmdIn = E('input', { 'type': 'text', 'class': 'cbi-input-text',
 			'style': 'width:24em', 'placeholder': '0x1010022 0x00000001' });
-		var cmdOut = E('span', { 'style': 'margin-left:.5em;font-family:monospace;word-break:break-all' });
+		var cmdOut = E('div', { 'style': 'margin-top:.4em' });
 		var cmdBtn = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Send'));
 		cmdBtn.addEventListener('click', function() {
 			var v = (cmdIn.value || '').trim();
 			if (!v) return;
-			cmdOut.textContent = '…';
-			callNodeCmd(v).then(function(r) {
-				cmdOut.textContent = (r && r.resp) ? r.resp : (_('error: ') + ((r && r.error) || '?'));
-			});
+			sendRaw(v, cmdOut);
 		});
 
-		/* ---- full per-node PHY-rate matrix (FMR per node) ---- */
-		function fmrRow(words) {
-			var b = [];
-			words.forEach(function(w) { b.push((w>>>24)&0xff, (w>>>16)&0xff, (w>>>8)&0xff, w&0xff); });
-			var rates = [];
-			for (var p = 0; p < 16; p++) {
-				var dp = 0x28 + p * 6;
-				if (dp + 4 > b.length) break;
-				var cp = b[dp], nbits = (b[dp+2] << 8) | b[dp+3];
-				rates[p] = nbits ? Math.floor(nbits * 1200 / ((cp + 138) * 52)) : 0;
-			}
-			return rates;
-		}
+		/* ---- full per-node rate matrix (one rate report per node) ---- */
 		var matrixBody = E('div');
 		function loadMatrix() {
 			matrixBody.innerHTML = '';
 			matrixBody.appendChild(E('em', {}, _('Building rate matrix…')));
-			callCensus().then(function(c) {
+			Promise.all([ callCensus(), readLocal() ]).then(function(res) {
+				var c = res[0], who = whoIs(c, res[1]);
 				var ns = (c && c.nodes || []).map(function(n) { return parseInt(n.node, 10); });
 				return Promise.all(ns.map(function(n) {
 					return callNodeCmd('0x101001d 0x' + (1 << n).toString(16) + ' 0x2').then(function(r) {
 						var p = mocaParse(r);
-						return { node: n, rates: p.words ? fmrRow(p.words) : [] };
+						return { node: n, rates: p.words ? mc.fmrRates(p.words) : [] };
 					});
 				})).then(function(rows) {
-					var hdr = [ E('th', { 'class': 'th' }, _('TX\\RX')) ];
-					ns.forEach(function(n) { hdr.push(E('th', { 'class': 'th' }, _('node %d').format(n))); });
+					function name(n) { return _('node %s').format(mc.nodeTitle(n, who)); }
+					var hdr = [ E('th', { 'class': 'th' }, _('From \\ to')) ];
+					ns.forEach(function(n) { hdr.push(E('th', { 'class': 'th' }, name(n))); });
 					var tbl = E('table', { 'class': 'table' }, [ E('tr', { 'class': 'tr table-titles' }, hdr) ]);
 					rows.forEach(function(row) {
-						var cells = [ E('td', { 'class': 'td', 'style': 'font-weight:bold' }, _('node %d').format(row.node)) ];
+						var cells = [ E('td', { 'class': 'td', 'style': 'font-weight:bold' }, name(row.node)) ];
 						ns.forEach(function(to) {
 							cells.push(E('td', { 'class': 'td' },
-								(row.node === to) ? '—' : String(row.rates[to] || 0)));
+								(row.node === to) ? '—' : mc.num(row.rates[to] || 0)));
 						});
 						tbl.appendChild(E('tr', { 'class': 'tr' }, cells));
 					});
@@ -584,23 +752,26 @@ return view.extend({
 		poll.add(function() { return loadCoax(true); }, 8);
 
 		return E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, _('Coax nodes (MoCA L2ME)')),
+			E('h2', {}, _('Coax nodes')),
 			E('div', { 'class': 'cbi-section' }, [
 				E('p', { 'class': 'cbi-value-description' },
-					_('Every node on the coax as the router\'s own MoCA chip sees it, by GUID. ' +
-					  'TX/RX are the router\'s rates to and from the node. Details opens the ' +
-					  'router\'s commands for that link; a node that is in the adapter ' +
-					  'inventory links to its own page.')),
+					_('Every node on the coax as the router\'s own MoCA chip sees it, by GUID (the node\'s ' +
+					  'coax MAC address). The rate is what this router sends to the node and receives ' +
+					  'from it. Details opens the router\'s view of that link, decoded; a node that is in ' +
+					  'the adapter inventory links to its own page.')),
 				refreshBtn, body,
-				E('h3', {}, _('Per-node PHY-rate matrix (Mbps)')),
+				E('h3', {}, _('Rate between every pair of nodes (Mbit/s)')),
 				E('p', { 'class': 'cbi-value-description' },
-					_('Row = transmitting node, column = receiving node.')),
+					_('Row = sending node, column = receiving node, as each node reports it.')),
 				matrixBtn, matrixBody,
-				E('h3', {}, _('L2ME command (advanced)')),
-				E('p', { 'class': 'cbi-value-description' },
-					_('Raw SoC command "<cmdid> [hex words]" — e.g. 0x1010022 0x1 = ' +
-					  'per-node PHY for node 1; 0x1010009 = beacon power.')),
-				cmdIn, ' ', cmdBtn, cmdOut
+				E('details', { 'style': 'margin-top:1.5em' }, [
+					E('summary', { 'style': 'cursor:pointer' }, _('Raw chip command (expert)')),
+					E('p', { 'class': 'cbi-value-description' },
+						_('Send "<command number> [hex words]" to the router\'s MoCA chip as typed, for example ' +
+						  '0x1010022 0x1 (link timing of node 1) or 0x1010009 (beacon power). The reply is ' +
+						  'shown as 32-bit words. The Details dialog shows the same commands decoded.')),
+					cmdIn, ' ', cmdBtn, cmdOut
+				])
 			])
 		]);
 	},
