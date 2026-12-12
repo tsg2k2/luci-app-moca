@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require rpc';
+'require moca.common as mc';
 
 /*
  * MXL3711 SoC replies, decoded. Every request goes through the read-only rpcd
@@ -73,8 +74,9 @@ function decLocal(w) {
 function decNetInfo(w) {
 	if (!w || w.length < 26) return null;
 	return {
+		guid: mc.mac(w[0], w[1]),
 		state: NODE_STATE[w[2]] || String(w[2]),
-		version: ((w[4] >> 4) & 0xf) + '.' + (w[4] & 0xf),
+		version: mc.mocaVersion(w[4]),
 		txCtlGood: u64(w, 6), txCtlErr: u64(w, 8),
 		rxCtlGood: u64(w, 12), rxCtlBad: u64(w, 14) + u64(w, 16),
 		txDataGood: u64(w, 18), txDataDropped: u64(w, 20),
@@ -91,11 +93,17 @@ function decChannels(misc, m25) {
 	};
 }
 
-/* Everything the link-quality table needs, for every node but this one. */
+/*
+ * Everything the link-quality table needs, for every node but this one.  Also
+ * the chip's Ethernet-side counters (0x1010013: frames in, out, lost) and the
+ * raw words of the three local replies, for the "raw words" block.
+ */
 function linkQuality() {
-	return run([ '0x1010015', '0x1010024', '0x101007f' ]).then(function(r) {
+	return run([ '0x1010015', '0x1010024', '0x101007f', '0x1010013 0' ]).then(function(r) {
 		var local = decLocal(r[0]), chans = decChannels(r[1], r[2]);
-		if (!local) return { local: null, chans: chans, nodes: [] };
+		var raw = { local: r[0], misc: r[1], m25: r[2], ephy: r[3] };
+		var ephy = mc.decEphy(r[3]);
+		if (!local) return { local: null, chans: chans, nodes: [], ephy: ephy, raw: raw };
 		var nch = Math.min(Math.max(chans.count, 1), 5), ids = [], cmds = [];
 		for (var n = 0; n < 16; n++)
 			if ((local.mask >>> n) & 1 && n !== local.self) ids.push(n);
