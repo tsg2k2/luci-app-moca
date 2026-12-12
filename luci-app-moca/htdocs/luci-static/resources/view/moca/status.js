@@ -120,8 +120,10 @@ function overviewRows(d, q) {
 		if (known(d.moca_active_nodes))
 			rows.push([ _('Nodes on the coax'), mc.nodeList(Number(d.moca_active_nodes)),
 				_('Active node mask %s').format(d.moca_active_nodes) ]);
-		rows.push([ _('Link rate to the coordinator'), known(d.moca_phy_rate) ? mc.mbps(d.moca_phy_rate) : '–',
-			_('PHY rate') ]);
+		/* the driver's headline rate: this router to the coordinator, or to the
+		 * first other node when this router is the coordinator */
+		rows.push([ nc === self ? _('Send rate to the first node') : _('Send rate to the coordinator'),
+			known(d.moca_phy_rate) ? mc.mbps(d.moca_phy_rate) : '–', _('PHY rate') ]);
 		var beacon = (known(d.moca_lof) && d.moca_lof != '0') ? d.moca_lof
 			: ((q && q.chans.beacon) ? q.chans.beacon : null);
 		rows.push([ _('Beacon channel'), mc.mhz(beacon), _('Last operating frequency (LOF)') ]);

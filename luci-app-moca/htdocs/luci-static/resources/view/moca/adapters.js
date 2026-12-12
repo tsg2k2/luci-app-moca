@@ -531,7 +531,7 @@ function deviceCard(a) {
 	body.appendChild(tabs);
 	Object.keys(panes).forEach(function(k) { body.appendChild(panes[k]); });
 	var card = E('div', { 'class': 'cbi-section' }, [
-		E('h3', {}, a.name + ' — ' + a.host + (a.enabled ? '' : ' (' + _('disabled') + ')')),
+		E('h3', {}, [ a.name + ' — ' + a.host + (a.enabled ? '' : ' (' + _('disabled') + ')') ]),
 		body
 	]);
 	/* #network, #config or #actions in the address opens that tab */
