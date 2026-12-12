@@ -3,41 +3,24 @@
 'require fs';
 'require poll';
 'require moca.phy as phy';
+'require moca.common as mc';
 
 /* CR1000A MXL3711 MoCA PHY sysfs directory. */
 var BASE = '/sys/devices/platform/soc@0/90000.mdio/mdio_bus/90000.mdio-1/90000.mdio-1:0f';
 
-/* Seconds as "2d 3h 4m 5s"; older drivers lack the attribute ("–"). */
-function duration(v) {
-	var t = parseInt(v, 10);
-	if (isNaN(t)) return v;
-	var d = Math.floor(t / 86400), h = Math.floor(t / 3600) % 24, m = Math.floor(t / 60) % 60;
-	return (d ? d + 'd ' : '') + (d || h ? h + 'h ' : '') + (d || h || m ? m + 'm ' : '') + (t % 60) + 's';
-}
-
-/* [ sysfs attribute, label, optional formatter ] */
-var OVERVIEW = [
-	[ 'moca_link_status',      _('Link status') ],
-	[ 'moca_link_uptime',      _('Link up for'), duration ],
-	[ 'moca_link_lost',        _('Link drops since boot') ],
-	[ 'moca_phy_rate',         _('PHY rate (to NC)'), function(v) { return v + ' Mbps'; } ],
-	[ 'moca_network_state',    _('Network state') ],
-	[ 'moca_version',          _('MoCA version') ],
-	[ 'moca_node_id',          _('Node ID') ],
-	[ 'moca_nc_node_id',       _('Network Coordinator') ],
-	[ 'moca_active_nodes',     _('Active nodes') ],
-	[ 'moca_lof',              _('Last operating freq'),
-	  function(v) { return (v && v != '0') ? (v + ' MHz') : v; } ],
-	[ 'moca_guid',             _('GUID') ],
-	[ 'moca_fw_version',       _('Firmware') ],
-	[ 'moca_chip_type',        _('Chip') ],
-	[ 'moca_security_enabled', _('Security'),
-	  function(v) { return (v == '1') ? _('enabled') : _('disabled'); } ],
-	[ 'moca_soc_health',       _('SoC health') ],
-	[ 'moca_frame_drops',      _('Frames lost on receive (CRC)') ],
-	[ 'moca_link_resets',      _('Link resets') ],
-	[ 'moca_admission_status', _('Last admission status') ]
+/* The driver attributes the overview is built from. */
+var ATTRS = [
+	'moca_link_status', 'moca_link_uptime', 'moca_link_lost', 'moca_phy_rate',
+	'moca_network_state', 'moca_version', 'moca_node_id', 'moca_nc_node_id',
+	'moca_active_nodes', 'moca_lof', 'moca_guid', 'moca_fw_version',
+	'moca_chip_type', 'moca_security_enabled', 'moca_soc_health',
+	'moca_frame_drops', 'moca_link_resets', 'moca_admission_status'
 ];
+
+var LINK = { 'up': _('Up'), 'down': _('Down'), 'scanning': _('Scanning for a network') };
+var NET = { 'network': _('In a network'), 'searching': _('Searching'), 'idle': _('Idle') };
+/* the driver names the chip generation by its code name */
+var CHIP = { 'leucadia': _('MxL3710 / MxL3711 (Leucadia)'), 'cardiff': _('Older MaxLinear chip (Cardiff)') };
 
 /* A channel below this SNR (dB) is marked: bit loading falls off quickly there. */
 var LOW_SNR = 20;
@@ -49,11 +32,10 @@ function rd(name) {
 }
 
 function readAll() {
-	var keys = OVERVIEW.map(function(r) { return r[0]; });
-	return Promise.all(keys.map(rd))
+	return Promise.all(ATTRS.map(rd))
 		.then(function(vals) {
 			var o = {};
-			keys.forEach(function(k, i) { o[k] = vals[i]; });
+			ATTRS.forEach(function(k, i) { o[k] = vals[i]; });
 			return o;
 		});
 }
@@ -61,8 +43,6 @@ function readAll() {
 function readQuality() {
 	return phy.linkQuality().catch(function() { return null; });
 }
-
-function mbps(bits) { return Math.round(bits / 1e6); }
 
 function sum(chs, dir) {
 	return chs.reduce(function(a, c) { return a + ((c[dir] && c[dir].rate) || 0); }, 0);
@@ -88,23 +68,105 @@ function cell(v, warn) {
 function channelTable(n) {
 	var rows = [ E('tr', { 'class': 'tr table-titles' }, [
 		E('th', { 'class': 'th' }, _('Channel')),
-		E('th', { 'class': 'th' }, _('RX Mbit/s')),
-		E('th', { 'class': 'th' }, _('RX power')),
-		E('th', { 'class': 'th' }, _('SNR')),
-		E('th', { 'class': 'th' }, _('TX Mbit/s')),
-		E('th', { 'class': 'th' }, _('TX power'))
+		E('th', { 'class': 'th' }, _('Receive rate')),
+		E('th', { 'class': 'th' }, _('Receive power')),
+		E('th', { 'class': 'th' }, _('Signal to noise')),
+		E('th', { 'class': 'th' }, _('Send rate')),
+		E('th', { 'class': 'th' }, _('Send power'))
 	]) ];
 	n.ch.forEach(function(c, i) {
 		rows.push(E('tr', { 'class': 'tr' }, [
-			cell(c.mhz ? c.mhz + ' MHz' : String(i)),
-			cell(c.rx ? String(mbps(c.rx.rate)) : '–'),
-			cell(c.rx ? c.rx.power + ' dBm' : '–'),
-			cell(c.rx ? c.rx.snr + ' dB' : '–', c.rx && c.rx.snr < LOW_SNR),
-			cell(c.tx ? String(mbps(c.tx.rate)) : '–'),
-			cell(c.tx ? _('%d dBm (−%d dB)').format(c.tx.power, c.tx.reduction) : '–')
+			cell(c.mhz ? mc.mhz(c.mhz) : _('channel %d').format(i)),
+			cell(c.rx ? mc.mbit(c.rx.rate) : '–'),
+			cell(c.rx ? mc.dbm(c.rx.power) : '–'),
+			cell(c.rx ? mc.db(c.rx.snr) : '–', c.rx && c.rx.snr < LOW_SNR),
+			cell(c.tx ? mc.mbit(c.tx.rate) : '–'),
+			cell(c.tx ? _('%d dBm (turned down %d dB)').format(c.tx.power, c.tx.reduction) : '–')
 		]));
 	});
 	return E('table', { 'class': 'table' }, rows);
+}
+
+function known(v) { return v != null && v !== '' && v !== '–'; }
+
+/* [ label, value, chip term for the tooltip ] */
+function overviewRows(d, q) {
+	var self = known(d.moca_node_id) ? parseInt(d.moca_node_id, 10) : null;
+	var nc = known(d.moca_nc_node_id) ? parseInt(d.moca_nc_node_id, 10) : null;
+	var up = (d.moca_link_status === 'up');
+	var who = { self: self, nc: nc, backupNc: (q && q.local) ? q.local.backupNc : null };
+	var rows = [];
+
+	function count(k) { return known(d[k]) ? mc.num(d[k]) : '–'; }
+
+	rows.push([ _('Coax link'), LINK[d.moca_link_status] || d.moca_link_status ]);
+	rows.push([ _('Link up for'), (up && known(d.moca_link_uptime)) ? mc.duration(d.moca_link_uptime) : '–' ]);
+	rows.push([ _('Link drops since boot'), count('moca_link_lost') ]);
+	rows.push([ _('Network state'), NET[d.moca_network_state] || d.moca_network_state ]);
+	rows.push([ _('MoCA version'), d.moca_version ]);
+
+	if (up && self != null) {
+		rows.push([ _('This router'), _('node %d').format(self) +
+			(self === nc ? ' (' + _('coordinator') + ')'
+				: (self === who.backupNc ? ' (' + _('backup coordinator') + ')' : '')),
+			_('Node ID') ]);
+		rows.push([ _('Network coordinator'),
+			mc.nodeRef(nc) + (nc === self ? ' (' + _('this router') + ')' : ''),
+			_('NC: the node that schedules the coax') ]);
+		if (q && q.local) {
+			rows.push([ _('Backup coordinator'), mc.nodeRef(q.local.backupNc), _('Backup NC') ]);
+			rows.push([ _('Next coordinator'), mc.nodeRef(q.local.nextNc), _('Next NC') ]);
+		}
+		if (known(d.moca_active_nodes))
+			rows.push([ _('Nodes on the coax'), mc.nodeList(Number(d.moca_active_nodes)),
+				_('Active node mask %s').format(d.moca_active_nodes) ]);
+		rows.push([ _('Link rate to the coordinator'), known(d.moca_phy_rate) ? mc.mbps(d.moca_phy_rate) : '–',
+			_('PHY rate') ]);
+		var beacon = (known(d.moca_lof) && d.moca_lof != '0') ? d.moca_lof
+			: ((q && q.chans.beacon) ? q.chans.beacon : null);
+		rows.push([ _('Beacon channel'), mc.mhz(beacon), _('Last operating frequency (LOF)') ]);
+		if (q && q.chans.first && q.chans.count)
+			rows.push([ _('Data channels'),
+				_('%d channels of 100 MHz, the first at %d MHz').format(q.chans.count, q.chans.first) ]);
+	}
+
+	rows.push([ _('Privacy (encryption)'),
+		!known(d.moca_security_enabled) ? '–' : (d.moca_security_enabled == '1' ? _('On') : _('Off')) ]);
+
+	var lost = known(d.moca_frame_drops) ? Number(d.moca_frame_drops) : null;
+	var lostText = (lost == null) ? '–' : mc.num(lost);
+	if (lost != null && q && q.ephy) {
+		var p = mc.pct(lost, lost + q.ephy.out);
+		if (p)
+			lostText += ' (' + _('%s of the frames received').format(p) + ')';
+	}
+	rows.push([ _('Frames lost on receive (CRC)'), lostText ]);
+	rows.push([ _('Link resets'), count('moca_link_resets') ]);
+	rows.push([ _('Last admission status'),
+		known(d.moca_admission_status) ? _('code %s').format(d.moca_admission_status) : '–',
+		_('The chip\'s admission status number; its values are not documented') ]);
+
+	rows.push([ _('GUID (coax MAC address)'), d.moca_guid ]);
+	rows.push([ _('Chip'), CHIP[d.moca_chip_type] || d.moca_chip_type, d.moca_chip_type ]);
+	rows.push([ _('Chip firmware'), d.moca_fw_version ]);
+	rows.push([ _('Chip health'), d.moca_soc_health === 'ok' ? _('OK')
+		: String(d.moca_soc_health || '–').replace(/^fault \((\d+) fails\)$/, function(m, n) {
+			return _('Fault (%d failed checks)').format(n);
+		}), _('SoC health') ]);
+
+	return rows;
+}
+
+/* What the page was built from, unformatted. */
+function rawText(d, q) {
+	var out = ATTRS.map(function(k) { return k + ' = ' + d[k]; });
+	if (q && q.raw)
+		[ [ 'GetLocalInfo 0x1010015', q.raw.local ], [ 'GetPhyMisc 0x1010024', q.raw.misc ],
+		  [ 'GetM25PhyMisc 0x101007f', q.raw.m25 ], [ 'GetEphyStats 0x1010013', q.raw.ephy ] ].forEach(function(r) {
+			if (r[1])
+				out.push('', r[0], mc.wordsText(r[1]));
+		});
+	return out.join('\n');
 }
 
 return view.extend({
@@ -113,20 +175,22 @@ return view.extend({
 	},
 
 	render: function(data) {
-		var open = {};
+		var open = {}, rawOpen = false;
 		var container = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('MoCA 2.5 Status')),
 			E('div', { 'id': 'moca-privacy' }),
 			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'id': 'moca-overview' })
+				E('div', { 'id': 'moca-overview' }),
+				E('div', { 'id': 'moca-raw' })
 			]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Link quality per node')),
 				E('p', { 'class': 'cbi-value-description' },
-					_('As this router\'s MoCA chip sees each link. RX is what this router receives from the node, ' +
-					  'TX what it sends to it. Power and SNR are per channel, worst to best; TX power is the level ' +
-					  'after the node\'s power control (the reduction from the 5 dBm maximum). ' +
-					  'A channel with an SNR below %d dB is marked.').format(LOW_SNR)),
+					_('As this router\'s MoCA chip sees each link: what it receives from the node and what it ' +
+					  'sends to it. Power and signal to noise are per channel, worst to best; send power is the ' +
+					  'level after power control has turned it down from the 5 dBm maximum. Bad and dropped ' +
+					  'frames are shown with their share of all frames on that link. ' +
+					  'A channel with a signal to noise ratio below %d dB is marked.').format(LOW_SNR)),
 				E('div', { 'id': 'moca-quality' })
 			])
 		]);
@@ -150,27 +214,15 @@ return view.extend({
 
 		function updateOverview(d, q) {
 			updatePrivacy(d);
-			var rows = OVERVIEW.map(function(r) {
-				var v = d[r[0]];
-				if (r[2] && v && v != '–')
-					v = r[2](v);
-				return [ r[1], v ];
-			});
-			if (q && q.local) {
-				rows.push([ _('Next / backup NC'), _('node %d / node %d').format(q.local.nextNc, q.local.backupNc) ]);
-				if (q.chans.beacon)
-					rows.push([ _('Beacon channel'), _('%d MHz').format(q.chans.beacon) ]);
-				if (q.chans.first && q.chans.count)
-					rows.push([ _('Data channels'), _('%d × 100 MHz from %d MHz').format(q.chans.count, q.chans.first) ]);
-			}
 			var ov = container.querySelector('#moca-overview');
 			ov.innerHTML = '';
-			ov.appendChild(E('table', { 'class': 'table' }, rows.map(function(r) {
-				return E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td left', 'width': '33%' }, r[0]),
-					E('td', { 'class': 'td left' }, r[1])
-				]);
-			})));
+			ov.appendChild(mc.kvTable(overviewRows(d, q)));
+
+			var raw = container.querySelector('#moca-raw');
+			var blk = mc.rawBlock(rawText(d, q), _('Show raw values'), rawOpen);
+			blk.addEventListener('toggle', function() { rawOpen = blk.open; });
+			raw.innerHTML = '';
+			raw.appendChild(blk);
 		}
 
 		function updateQuality(q) {
@@ -184,40 +236,45 @@ return view.extend({
 				el.appendChild(E('em', {}, _('No other node on the coax.')));
 				return;
 			}
+			var who = { self: q.local.self, nc: q.local.nc, backupNc: q.local.backupNc };
 			var tbl = E('table', { 'class': 'table' }, [ E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, _('Node')),
 				E('th', { 'class': 'th' }, _('State')),
-				E('th', { 'class': 'th' }, _('RX / TX Mbit/s')),
-				E('th', { 'class': 'th' }, _('RX power')),
-				E('th', { 'class': 'th' }, _('SNR')),
-				E('th', { 'class': 'th' }, _('TX power')),
-				E('th', { 'class': 'th' }, _('RX bad / TX dropped')),
+				E('th', { 'class': 'th' }, _('Receive / send rate')),
+				E('th', { 'class': 'th' }, _('Receive power')),
+				E('th', { 'class': 'th' }, _('Signal to noise')),
+				E('th', { 'class': 'th' }, _('Send power')),
+				E('th', { 'class': 'th' }, _('Bad frames received')),
+				E('th', { 'class': 'th' }, _('Frames dropped on send')),
 				E('th', { 'class': 'th' }, '')
 			]) ]);
 			q.nodes.forEach(function(n) {
 				var info = n.info || {};
-				var role = (n.id === q.local.nc) ? ' (NC)' : (n.id === q.local.backupNc ? ' (backup NC)' : '');
 				var btn = E('button', { 'class': 'cbi-button cbi-button-neutral' },
 					open[n.id] ? _('Hide channels') : _('Channels'));
 				btn.addEventListener('click', function() {
 					open[n.id] = !open[n.id];
 					updateQuality(q);
 				});
-				var errs = info.rxDataBad != null
-					? (info.rxDataBad + info.rxCtlBad) + ' / ' + (info.txDataDropped + info.txCtlErr) : '–';
+				var rxBad = null, txBad = null;
+				if (info.rxDataBad != null) {
+					rxBad = info.rxDataBad + info.rxCtlBad;
+					txBad = info.txDataDropped + info.txCtlErr;
+				}
 				tbl.appendChild(E('tr', { 'class': 'tr' }, [
-					cell(String(n.id) + role),
+					cell(mc.nodeTitle(n.id, who)),
 					cell(info.state || '–'),
-					cell(mbps(sum(n.ch, 'rx')) + ' / ' + mbps(sum(n.ch, 'tx'))),
+					cell(mc.num(sum(n.ch, 'rx') / 1e6) + ' / ' + mc.mbit(sum(n.ch, 'tx'))),
 					cell(span(n.ch, 'rx', 'power', 'dBm')),
 					cell(span(n.ch, 'rx', 'snr', 'dB'), lowSnr(n.ch)),
 					cell(span(n.ch, 'tx', 'power', 'dBm')),
-					cell(errs, info.rxDataBad > 0 || info.txDataDropped > 0),
+					cell(rxBad == null ? '–' : mc.badRate(rxBad, info.rxDataGood + info.rxCtlGood), rxBad > 0),
+					cell(txBad == null ? '–' : mc.badRate(txBad, info.txDataGood + info.txCtlGood), txBad > 0),
 					E('td', { 'class': 'td' }, btn)
 				]));
 				if (open[n.id])
 					tbl.appendChild(E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td', 'colspan': 8 }, channelTable(n))
+						E('td', { 'class': 'td', 'colspan': 9 }, channelTable(n))
 					]));
 			});
 			el.appendChild(tbl);
