@@ -17,7 +17,8 @@ var callRequest = rpc.declare({ object: 'moca', method: 'request',
 	params: [ 'id', 'path', 'body' ], expect: {} });
 var callGet = rpc.declare({ object: 'moca', method: 'get',
 	params: [ 'id', 'path', 'body' ], expect: {} });
-var callCensus = rpc.declare({ object: 'moca', method: 'census', expect: {} });
+var callMget = rpc.declare({ object: 'moca', method: 'mget',
+	params: [ 'id', 'reqs' ], expect: {} });
 var callScan = rpc.declare({ object: 'moca', method: 'scan', params: [ 'deep' ], expect: {} });
 var callScanStatus = rpc.declare({ object: 'moca', method: 'scan_status', expect: {} });
 var callReaddress = rpc.declare({ object: 'moca', method: 'readdress',
@@ -35,27 +36,35 @@ var VENDORS = {
 var CHIPS = [ 'MXL370x', 'MXL371x', 'MXL372x', 'MXL373x' ];
 
 /* ---- /ms helpers (all knowledge of the param store lives here) ---- */
-/* reads go through `get` (read access: config GETs and the status tables),
- * writes through `request` (write access) */
+/* reads go through `get` / `mget` (read access: config GETs and status
+ * requests), writes and actions through `request` (write access) */
+function unpack(r) {
+	r = r || {};
+	var data = null;
+	if (r.raw) {
+		try { data = JSON.parse(r.raw).data; } catch (e) { data = null; }
+	}
+	var err = r.error || null;
+	if (!err && !(r.code >= 200 && r.code < 300))
+		err = _('HTTP %d from the adapter').format(r.code || 0);
+	return { code: r.code || 0, data: data, raw: r.raw || '', error: err };
+}
 function ms(id, path, body) {
-	var call = /\/PUT$/.test(path) ? callRequest : callGet;
-	return call(id, path, body || '{"data":[]}').then(function(r) {
-		r = r || {};
-		var data = null;
-		if (r.raw) {
-			try { data = JSON.parse(r.raw).data; } catch (e) { data = null; }
-		}
-		return { code: r.code || 0, data: data, raw: r.raw || '' };
+	var call = /\/GET$/.test(path) ? callGet : callRequest;
+	return call(id, path, body || '{"data":[]}').then(unpack);
+}
+/* several reads in one call: reqs = [ 'path' | 'path|n,n,n', ... ] */
+function mget(id, reqs) {
+	return callMget(id, reqs.join(';')).then(function(r) {
+		var out = ((r || {}).resp || []).map(unpack);
+		while (out.length < reqs.length) out.push(unpack({ error: _('no answer') }));
+		return out;
 	});
 }
 function readCfg(id, bank, pid) {
 	return ms(id, bank + '/' + pid + '/GET').then(function(r) {
 		return (r.data && r.data.length) ? parseInt(r.data[0], 16) : null;
 	});
-}
-function readStatus(id, bank, pid, node) {
-	var body = '{"data":[' + (node != null ? node : '') + ']}';
-	return ms(id, bank + '/' + pid, body).then(function(r) { return r.data; });
 }
 function writeCfg(id, bank, pid, value) {
 	return ms(id, bank + '/' + pid + '/PUT', '{"data":[' + value + ']}');
@@ -64,7 +73,7 @@ function writeCfg(id, bank, pid, value) {
 function writeCfgWords(id, bank, pid, words) {
 	return ms(id, bank + '/' + pid + '/PUT', '{"data":[' + words.join(',') + ']}');
 }
-function action(id, path) { return ms(id, path, '{"data":[]}'); }
+function action(id, path) { return callRequest(id, path, '{"data":[]}').then(unpack); }
 
 /* IPv4 <-> single 32-bit word */
 function ip2word(s) {
@@ -116,87 +125,166 @@ function statusRow(label, value) {
 	]);
 }
 
+/* word helpers: the adapter answers with "0x%08x" strings */
+function W(d, i) { return (d && i < d.length) ? (parseInt(d[i], 16) >>> 0) : 0; }
+function S32(v) { return (v & 0x80000000) ? v - 0x100000000 : v; }
+function U64(d, i) { return W(d, i) * 4294967296 + W(d, i + 1); }
+function wordsAscii(d, from) {
+	var s = '';
+	for (var i = from; d && i < d.length; i++) {
+		var v = W(d, i);
+		for (var sh = 24; sh >= 0; sh -= 8) {
+			var c = (v >>> sh) & 0xff;
+			if (c === 0) return s;
+			if (c < 0x20 || c > 0x7e) return s;
+			s += String.fromCharCode(c);
+		}
+	}
+	return s;
+}
+function maskNodes(mask) {
+	var ids = [];
+	for (var n = 0; n < 16; n++) if (mask & (1 << n)) ids.push(n);
+	return ids;
+}
+function errBox(target, msg) {
+	target.innerHTML = '';
+	target.appendChild(E('p', { 'class': 'alert-message warning' }, msg));
+}
+
+/* Status: what the adapter says about itself.  Bank 0 status requests are the
+ * adapter's own SoC commands: 0x15 local info, 0x1 SoC status, 0x13 Ethernet
+ * side counters, 0x93 bridge counters, 0x24 beacon channel. */
 function renderStatus(id, target) {
 	target.innerHTML = '';
 	target.appendChild(E('em', {}, _('Querying adapter…')));
-	Promise.all([
-		ms(id, '1/0x103/GET'), readCfg(id, '1', '0x303'), ms(id, '1/0x20b/GET'),
-		readCfg(id, '0', '0x1003'), readStatus(id, '0', '0x15', '')
-	]).then(function(res) {
-		var sw = res[0].data, chip = res[1], ip = res[2].data, lof = res[3], present = res[4];
-		var swStr = '–';
-		if (sw && sw.length) swStr = sw.map(function(w) { return w.replace(/^0x/, ''); }).join('');
-		var chipStr = (chip != null && CHIPS[chip - 0x15]) ? CHIPS[chip - 0x15]
-			: (chip != null ? ('chip 0x' + chip.toString(16)) : '–');
-		var ipStr = '–';
-		if (ip && ip.length) {
-			var v = parseInt(ip[0], 16);
-			ipStr = (v>>>24 & 0xff)+'.'+(v>>16 & 0xff)+'.'+(v>>8 & 0xff)+'.'+(v & 0xff);
+	mget(id, [ '0/0x15', '0/0x1', '0/0x13|0', '0/0x93|0', '0/0x24',
+	           '1/0x303/GET', '1/0x20b/GET', '0/0x1003/GET' ]).then(function(r) {
+		var li = r[0], soc = r[1], eph = r[2], ecb = r[3], misc = r[4];
+		if (li.error && r[5].error)
+			return errBox(target, _('The adapter did not answer: ') + (li.error || r[5].error));
+		var chip = (r[5].data && r[5].data.length) ? W(r[5].data, 0) : null;
+		var rows = [];
+		rows.push([ _('Chip'), chip == null ? '–' : (CHIPS[chip - 0x15] || ('chip 0x' + chip.toString(16))) ]);
+		if (li.data && li.data.length > 22) {
+			var d = li.data, self = W(d, 0), nc = W(d, 1), mask = W(d, 12), ver = W(d, 11);
+			rows.push([ _('Firmware'), wordsAscii(d, 21) || '–' ]);
+			rows.push([ _('Node ID'), self + (self === nc ? ' (' + _('network coordinator') + ')' : '') ]);
+			rows.push([ _('Network coordinator'), _('node %d').format(nc) + ', ' +
+				_('next node %d, backup node %d').format(W(d, 2), W(d, 3)) ]);
+			rows.push([ _('MoCA version'), mocaVerStr(ver) ]);
+			rows.push([ _('Link'), W(d, 5) ? _('up') : _('down') ]);
+			rows.push([ _('Nodes on the coax'), maskNodes(mask).join(', ') +
+				' (' + _('mask') + ' 0x' + mask.toString(16) + ')' ]);
+		} else {
+			rows.push([ _('Coax state'), li.error || _('not reported') ]);
 		}
-		var nodes = '–';
-		if (present == null) nodes = _('standalone / no peers reported');
-		else if (present.length) nodes = '0x' + (parseInt(present[0], 16) >>> 0).toString(16);
-		var tbl = E('table', { 'class': 'table' }, [
-			statusRow(_('Chip'), chipStr),
-			statusRow(_('Firmware'), swStr),
-			statusRow(_('Management IP'), ipStr),
-			statusRow(_('Last operating freq'), lof != null ? (lof + ' MHz') : '–'),
-			statusRow(_('Present nodes (mask)'), nodes)
-		]);
+		if (r[6].data && r[6].data.length) rows.push([ _('Management IP'), word2ip(W(r[6].data, 0)) ]);
+		if (misc.data && misc.data.length > 1) rows.push([ _('Beacon channel'), W(misc.data, 1) + ' MHz' ]);
+		else if (r[7].data && r[7].data.length) rows.push([ _('Last operating freq'), W(r[7].data, 0) + ' MHz' ]);
+		if (soc.data && soc.data.length > 5)
+			rows.push([ _('SoC health'), (W(soc.data, 0) === 1 ? _('ok') : _('FAULT, code 0x%x').format(W(soc.data, 1))) +
+				', ' + _('baseband %d °C, RF %d °C').format(W(soc.data, 4), W(soc.data, 5)) ]);
+		if (eph.data && eph.data.length > 11)
+			rows.push([ _('Ethernet port'), _('%d frames in, %d out, %d lost').format(
+				W(eph.data, 3) * 4294967296 + W(eph.data, 2), W(eph.data, 9) * 4294967296 + W(eph.data, 8),
+				W(eph.data, 11) * 4294967296 + W(eph.data, 10)) ]);
+		if (ecb.data && ecb.data.length > 16)
+			rows.push([ _('Coax receive CRC errors'), String(W(ecb.data, 15) + W(ecb.data, 16)) ]);
 		target.innerHTML = '';
-		target.appendChild(tbl);
+		target.appendChild(E('table', { 'class': 'table' },
+			rows.map(function(x) { return statusRow(x[0], x[1]); })));
 	}).catch(function(e) {
-		target.innerHTML = '';
-		target.appendChild(E('p', { 'class': 'alert-message warning' },
-			_('Adapter unreachable or rejected the request: ') + (e.message || e)));
+		errBox(target, _('Adapter unreachable or rejected the request: ') + (e.message || e));
 	});
 }
 
+/* Network: every node as THIS ADAPTER sees it.  Per node: 0x16 node info and
+ * the MoCA 2.5 receive / transmit profile of each of the five channels. */
+function nodeReqs(n) {
+	var reqs = [ '0/0x16|' + n ];
+	for (var ch = 0; ch < 5; ch++) {
+		reqs.push('0/0x21|' + n + ',' + (0x21 + ch * 65536) + ',0');
+		reqs.push('0/0x20|' + n + ',' + (0x21 + ch * 65536) + ',0');
+	}
+	return reqs;
+}
+function decodeNode(n, r) {
+	var info = r[0].data, out = { node: n, guid: '–', ver: 0, rx: 0, tx: 0, pw: [], snr: [], txp: null, bad: null, err: r[0].error };
+	if (info && info.length > 25) {
+		out.guid = hex2mac(W(info, 0), W(info, 1));
+		out.ver = W(info, 4) & 0xff;
+		out.good = U64(info, 22); out.bad = U64(info, 24);
+	}
+	for (var ch = 0; ch < 5; ch++) {
+		var rx = r[1 + ch * 2].data, tx = r[2 + ch * 2].data;
+		if (rx && rx.length > 16 && W(rx, 0) === 1 && W(rx, 15)) {
+			out.rx += W(rx, 15);
+			out.pw.push(S32(W(rx, 16)));
+			if (rx.length > 82) out.snr.push(W(rx, 82));
+		}
+		if (tx && tx.length > 12 && W(tx, 0) === 1 && W(tx, 12)) {
+			out.tx += W(tx, 12);
+			var t = 5 - Math.min(W(tx, 10), 30);
+			out.txp = (out.txp == null) ? t : Math.max(out.txp, t);
+		}
+	}
+	return out;
+}
+function span(a, unit) {
+	if (!a.length) return '–';
+	var lo = Math.min.apply(null, a), hi = Math.max.apply(null, a);
+	return (lo === hi ? String(lo) : (lo + ' … ' + hi)) + ' ' + unit;
+}
 function renderNetwork(id, target) {
 	target.innerHTML = '';
-	target.appendChild(E('em', {}, _('Reading network node table…')));
-	readStatus(id, '0', '0x15', '').then(function(present) {
-		if (present == null || !present.length) {
+	target.appendChild(E('em', {}, _('Reading the node table from the adapter…')));
+	mget(id, [ '0/0x15' ]).then(function(r) {
+		var d = r[0].data;
+		if (r[0].error || !d || d.length < 13)
+			return errBox(target, _('The adapter did not report its coax state: ') + (r[0].error || _('short answer')));
+		var self = W(d, 0), nc = W(d, 1), ids = maskNodes(W(d, 12)).filter(function(n) { return n !== self; });
+		if (!ids.length) {
 			target.innerHTML = '';
 			target.appendChild(E('p', { 'class': 'cbi-value-description' },
-				_('No live coax peers reported by this adapter.')));
+				_('This adapter is alone on the coax (node %d).').format(self)));
 			return;
 		}
-		var mask = parseInt(present[0], 16) >>> 0, ids = [];
-		for (var n = 0; n < 16; n++) if (mask & (1 << n)) ids.push(n);
-		return Promise.all(ids.map(function(n) {
-			return Promise.all([
-				readStatus(id, '0', '0x16', n),
-				readStatus(id, '0', '0x103', n)
-			]).then(function(rr) {
-				var info = rr[0], mac = rr[1];
-				var ver = (info && info.length > 4) ? (parseInt(info[4], 16) & 0xff) : 0;
-				var guid = (mac && mac.length > 1)
-					? hex2mac(parseInt(mac[0], 16), parseInt(mac[1], 16)) : '–';
-				return { node: n, ver: ver, guid: guid };
+		var rows = [], chain = Promise.resolve();
+		ids.forEach(function(n) {
+			chain = chain.then(function() {
+				return mget(id, nodeReqs(n)).then(function(rr) { rows.push(decodeNode(n, rr)); });
 			});
-		})).then(function(rows) {
+		});
+		return chain.then(function() {
 			var tbl = E('table', { 'class': 'table' }, [
 				E('tr', { 'class': 'tr table-titles' }, [
-					E('th', { 'class': 'th' }, _('Node')),
-					E('th', { 'class': 'th' }, _('MoCA version')),
-					E('th', { 'class': 'th' }, _('GUID'))
+					E('th', { 'class': 'th' }, _('Node')), E('th', { 'class': 'th' }, _('GUID')),
+					E('th', { 'class': 'th' }, _('MoCA')), E('th', { 'class': 'th' }, _('RX / TX Mbit/s')),
+					E('th', { 'class': 'th' }, _('RX power')), E('th', { 'class': 'th' }, _('SNR')),
+					E('th', { 'class': 'th' }, _('TX power')), E('th', { 'class': 'th' }, _('RX frames good / bad'))
 				])
 			]);
-			rows.forEach(function(r) {
+			rows.forEach(function(x) {
 				tbl.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td' }, String(r.node)),
-					E('td', { 'class': 'td' }, r.ver ? mocaVerStr(r.ver) : '–'),
-					E('td', { 'class': 'td' }, r.guid)
+					E('td', { 'class': 'td' }, x.node + (x.node === nc ? ' (NC)' : '')),
+					E('td', { 'class': 'td' }, x.err ? x.err : x.guid),
+					E('td', { 'class': 'td' }, x.ver ? mocaVerStr(x.ver) : '–'),
+					E('td', { 'class': 'td' }, (x.rx || x.tx)
+						? Math.round(x.rx / 1e6) + ' / ' + Math.round(x.tx / 1e6) : '–'),
+					E('td', { 'class': 'td' }, span(x.pw, 'dBm')),
+					E('td', { 'class': 'td' }, span(x.snr, 'dB')),
+					E('td', { 'class': 'td' }, x.txp == null ? '–' : x.txp + ' dBm'),
+					E('td', { 'class': 'td' }, x.bad == null ? '–' : x.good + ' / ' + x.bad)
 				]));
 			});
 			target.innerHTML = '';
+			target.appendChild(E('p', { 'class': 'cbi-value-description' },
+				_('The coax as this adapter (node %d) sees it: RX is what it receives from the node, TX what it sends to it.').format(self)));
 			target.appendChild(tbl);
 		});
 	}).catch(function(e) {
-		target.innerHTML = '';
-		target.appendChild(E('p', { 'class': 'alert-message warning' },
-			_('Network read failed: ') + (e.message || e)));
+		errBox(target, _('Network read failed: ') + (e.message || e));
 	});
 }
 
@@ -215,9 +303,9 @@ var CFG_GROUPS = [
 	] },
 	{ title: _('Privacy'), params: [
 		{ pid: '0x1059', bank: '0', label: _('Security mode (hex)'), type: 'hex' },
-		{ pid: '0x1049', bank: '0', label: _('MoCA password'), type: 'ascii', words: 5 },
+		{ pid: '0x1049', bank: '0', label: _('MoCA password'), type: 'ascii', words: 5, secret: true },
 		{ pid: '0x130D', bank: '0', label: _('Enhanced privacy mode (0-7)'), type: 'int', min: 0, max: 7 },
-		{ pid: '0x1400', bank: '0', label: _('Enhanced privacy password'), type: 'ascii', words: 16 }
+		{ pid: '0x1400', bank: '0', label: _('Enhanced privacy password'), type: 'ascii', words: 16, secret: true }
 	] },
 	{ title: _('Device / network'), params: [
 		{ pid: '0x212', bank: '1', label: _('Adapter name (index)'), type: 'int', min: 0, max: 255 },
@@ -242,7 +330,11 @@ function renderConfig(id, target) {
 			var btn = E('button', { 'class': 'cbi-button cbi-button-save' }, _('Set'));
 			var st = E('span', { 'style': 'margin-left:.5em' });
 
-			readCfgRaw(id, p.bank, p.pid).then(function(d) {
+			if (p.secret) {
+				input.type = 'password';
+				input.placeholder = _('not shown; type to change');
+			}
+			else readCfgRaw(id, p.bank, p.pid).then(function(d) {
 				if (!d.length) return;
 				var v = parseInt(d[0], 16) >>> 0;
 				if (p.type === 'hex') input.value = '0x' + v.toString(16);
@@ -271,8 +363,8 @@ function renderConfig(id, target) {
 				}
 				st.textContent = _('saving…');
 				w.then(function(r) {
-					var ok = (r.code >= 200 && r.code < 300);
-					st.textContent = ok ? _('saved') : (_('error ') + r.code);
+					var ok = !r.error;
+					st.textContent = ok ? _('saved') : r.error;
 					st.style.color = ok ? '#080' : '#c00';
 				});
 			});
@@ -293,9 +385,7 @@ function renderActions(id, target) {
 			if (!confirm(confirmMsg)) return;
 			action(id, path).then(function(r) {
 				ui.addNotification(null, E('p', {},
-					(r.code >= 200 && r.code < 300)
-						? _('Command accepted by the adapter.')
-						: (_('Adapter returned HTTP ') + r.code)));
+					!r.error ? _('Command accepted by the adapter.') : r.error));
 			});
 		});
 		return b;
@@ -328,7 +418,9 @@ function deviceCard(a) {
 		E('h3', {}, a.name + ' — ' + a.host + (a.enabled ? '' : ' (' + _('disabled') + ')')),
 		body
 	]);
-	if (a.enabled) show('status');
+	/* #network, #config or #actions in the address opens that tab */
+	var first = (window.location.hash || '').replace(/^#/, '');
+	if (a.enabled) show(panes[first] ? first : 'status');
 	else body.style.display = 'none';
 	return card;
 }
@@ -434,13 +526,22 @@ return view.extend({
 						});
 					});
 					mv.addEventListener('click', function() { move(a); });
+					/* answered on the coax but took none of the known logins */
+					var withPw = E('button', { 'class': 'cbi-button' }, _('Adopt with its password'));
+					withPw.addEventListener('click', function() {
+						var pw = window.prompt(_('Web password of the adapter at %s (user admin). Many units print it on the label.').format(a.ip));
+						if (!pw) return;
+						callAdopt(a.mac || '', a.ip, 'MoCA ' + (a.mac || a.ip), 'generic', 'admin', pw, '1').then(function() {
+							window.setTimeout(function() { location.reload(); }, 800);
+						});
+					});
 					tbl.appendChild(E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td' }, a.ip + (shared.indexOf(a.ip) >= 0 ? ' ' + _('(shared)') : '')),
 						E('td', { 'class': 'td' }, a.mac || '–'),
 						E('td', { 'class': 'td' }, a.chip ? chipName(a.chip) : '–'),
-						E('td', { 'class': 'td' }, a.chip ? vlabel : _('no known web API')),
+						E('td', { 'class': 'td' }, a.chip ? vlabel : _('login not known')),
 						E('td', { 'class': 'td' }, a.via),
-						E('td', { 'class': 'td' }, a.chip ? [ adopt, ' ', mv ] : '')
+						E('td', { 'class': 'td' }, a.chip ? [ adopt, ' ', mv ] : withPw)
 					]));
 				});
 				discResult.appendChild(tbl);

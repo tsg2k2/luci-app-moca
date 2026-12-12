@@ -36,6 +36,18 @@ cfg_timeout() {
 	[ "$t" -ge 1 ] 2>/dev/null && echo "$t" || echo 6
 }
 
+# The bridge the adapters are reached through.  The MoCA port's own master wins;
+# the config value is for a port that is in no bridge.
+moca_bridge() {
+	local m b
+	m="$(readlink /sys/class/net/moca/master 2>/dev/null)"
+	[ -n "$m" ] && { basename "$m"; return; }
+	. /lib/functions.sh
+	config_load "$CFG"
+	config_get b globals bridge "br-lan"
+	echo "$b"
+}
+
 # base64-encode stdin arg (no base64/openssl binary in the image, so use awk).
 b64enc() {
 	awk -v s="$1" 'BEGIN{
@@ -150,7 +162,7 @@ method_discover() {
 
 	local brdev alias static_ips seen_mac=" "
 	config_load "$CFG"
-	config_get brdev    globals bridge "br-lan"
+	brdev="$(moca_bridge)"
 	config_get alias    globals static_alias ""        # e.g. 192.168.144.2/24
 	config_get static_ips globals static_ips "192.168.144.200"
 
@@ -239,6 +251,23 @@ method_adopt() {
 	[ -n "$vendor" ] || vendor="generic"
 	[ -n "$username" ] || username="admin"
 
+	# No password given: keep the login that answers, as the scan found it.
+	if [ -z "$password" ] && reach_open "$ip" "$mac"; then
+		local c r
+		for c in $(discover_creds | awk '!seen[$0]++'); do
+			r="$(curl -s -m 3 --interface "$BR" -H "$(basic_hdr "$c")" -X POST \
+				"http://$ip/ms/1/0x303/GET" 2>/dev/null)"
+			case "$r" in *'"data"'*)
+				username="${c%%:*}"; password="${c#*:}"
+				[ "$vendor" = generic ] && vendor="$(cred_vendor "$c")"
+				break ;;
+			esac
+		done
+		reach_close "$ip"
+	fi
+	# the vendor default is not stored: ms_call falls back to it
+	[ "$username:$password" = "$(vendor_default_cred "$vendor")" ] && password=""
+
 	# Stable section id from the MAC (fall back to the IP).
 	local sid
 	sid="moca_$(echo "${mac:-$ip}" | tr -cd '0-9a-fA-F' | tail -c 8)"
@@ -316,6 +345,28 @@ reach_end() {
 	ip addr del "$REACH_SRC/32" dev "$BR" 2>/dev/null
 }
 
+# reach_open <ip> <mac>: make one configured adapter reachable for a call.  An
+# address on the bridge's own subnet needs nothing; any other one is pinned to
+# its MAC (calls are serialised, the pin is per address).  Never leaves the bridge.
+reach_open() {
+	REACH_HELD=0
+	BR="$(moca_bridge)"
+	case "$(ip route get "$1" 2>/dev/null)" in
+	*" dev $BR "*) return 0 ;;
+	esac
+	[ -n "$2" ] || return 1
+	lock /var/lock/moca_reach
+	reach_begin "$1" "$2" || { lock -u /var/lock/moca_reach; return 1; }
+	REACH_HELD=1
+}
+
+reach_close() {
+	[ "$REACH_HELD" = 1 ] || return 0
+	reach_end "$1"
+	lock -u /var/lock/moca_reach
+	REACH_HELD=0
+}
+
 # The background half of `scan`.  Starts from the census: an adapter is found when
 # its GUID has an address, however many others answer on that address.
 bg_scan() {
@@ -323,7 +374,7 @@ bg_scan() {
 	. /lib/functions.sh
 	CREDS="$(discover_creds | awk '!seen[$0]++')"
 	config_load "$CFG"
-	config_get BR    globals bridge "br-lan"
+	BR="$(moca_bridge)"
 	config_get sweep globals sweep "$SWEEP_DEFAULT"
 	config_get bw    globals sweep_bandwidth "2M"
 	config_get nets  globals deep_subnets "$DEEP_DEFAULT"
@@ -476,7 +527,7 @@ method_readdress() {
 	. /lib/functions.sh
 	CREDS="$(discover_creds | awk '!seen[$0]++')"
 	config_load "$CFG"
-	config_get BR globals bridge "br-lan"
+	BR="$(moca_bridge)"
 	reach_begin "$ip" "$mac" || {
 		json_init; json_add_string error "address is this router's"; json_dump; return; }
 	for cred in $CREDS; do
@@ -523,13 +574,25 @@ method_readdress() {
 # L2ME node census from the local chip: every coax node by GUID + role + rates,
 # plus the active mask / NC / our own node id.  Vendor-agnostic, no IP.
 method_census() {
-	local d="$(local_moca_dir)"
+	local d="$(local_moca_dir)" inv="" nl="
+"
+	# the adapter inventory knows addresses that no lease or neighbour entry has
+	. /lib/functions.sh
+	config_load "$CFG"
+	inv_add() {
+		local s="$1" m h nm
+		config_get m "$s" mac ""
+		config_get h "$s" host ""
+		config_get nm "$s" name "$s"
+		[ -n "$m" ] && inv="$inv$(echo "$m" | tr 'A-F' 'a-f') $s $h $nm$nl"
+	}
+	config_foreach inv_add adapter
 	json_init
 	json_add_array nodes
 	if [ -n "$d" ] && [ -r "$d/moca_nodes" ]; then
 		while read -r node role moca tx rx guid; do
 			[ -n "$node" ] || continue
-			local g="${guid#guid=}" host="" ip="" ll
+			local g="${guid#guid=}" host="" ip="" ll al="" aid="" aname=""
 			# Correlate the MoCA GUID (= the node's MAC) with a DHCP lease /
 			# neighbour entry to name the device behind each node.
 			if [ -n "$g" ] && [ "$g" != "unknown" ]; then
@@ -540,6 +603,13 @@ method_census() {
 					[ "$host" = "*" ] && host=""
 				fi
 				[ -n "$ip" ] || ip="$(ip neigh show 2>/dev/null | grep -i "$g" | awk '{print $1}' | head -1)"
+				al="$(echo "$inv" | grep -i "^$g " | head -1)"
+				if [ -n "$al" ]; then
+					set -- $al
+					aid="$2"; [ -n "$ip" ] || ip="$3"
+					shift 3; aname="$*"
+				fi
+				[ -n "$ip" ] || ip="$(awk -v m="$g" 'tolower($2) == m { print $1; exit }' "$SCAN_IPS" 2>/dev/null)"
 			fi
 			json_add_object ""
 			json_add_string node "${node#node}"
@@ -550,6 +620,8 @@ method_census() {
 			json_add_string guid "$g"
 			json_add_string ip "$ip"
 			json_add_string host "$host"
+			json_add_string adapter "$aid"
+			json_add_string name "$aname"
 			json_close_object
 		done < "$d/moca_nodes"
 	fi
@@ -638,6 +710,8 @@ moca_read_ok() {
 		t=$(( $(printf '%d' "$b") & 0xffff )); ch=$(( $(printf '%d' "$b") >> 16 ))
 		case "$t" in 1|2|12|14|17|21) [ "$ch" = 0 ] ;; 33) [ "$ch" -le 4 ] ;; *) return 1 ;; esac || return 1
 		case "$(printf '%d' "$c")" in 0|1) ;; *) return 1 ;; esac ;;
+	0x101001e)
+		[ "$n" = 2 ] && [ "$(printf '%d' "$a")" -ge 1 ] && [ "$(printf '%d' "$a")" -le 65535 ] ;;
 	0x101001d)
 		[ "$n" = 3 ] && [ "$(printf '%d' "$a")" -ge 1 ] && [ "$(printf '%d' "$a")" -le 65535 ] &&
 			[ "$(printf '%d' "$b")" = 2 ] ;;
@@ -646,10 +720,11 @@ moca_read_ok() {
 }
 
 # Read access: run read-only SoC commands. Input {cmds: "<cmd> [words];..."},
-# up to 64 requests, each "<cmdid> [hex words]". Returns {resp: [line, ...]}
+# up to 200 requests, each "<cmdid> [words]" (0x... or decimal; the driver
+# reads bare words as hex, so they are sent as 0x...). Returns {resp: [line, ...]}
 # in the same order; a refused or failed request gives "" in its place.
 method_stat() {
-	local input cmds d one id n=0
+	local input cmds d one id w n=0
 	read -r input; json_load "$input"
 	json_get_var cmds cmds
 	d="$(local_moca_dir)"
@@ -662,11 +737,13 @@ method_stat() {
 	json_add_array resp
 	local IFS=';'
 	for one in $cmds; do
-		n=$((n + 1)); [ $n -le 64 ] || break
+		n=$((n + 1)); [ $n -le 200 ] || break
 		IFS=' '
 		set -- $one
 		id="$(printf '0x%x' "$1" 2>/dev/null)"
 		if [ $# -le 4 ] && moca_read_ok "$id" "$2" "$3" "$4" $#; then
+			one="$id"; shift
+			for w in "$@"; do one="$one $(printf '0x%x' "$w")"; done
 			json_add_string "" "$(moca_cmd_locked "$d" "$one")"
 		else
 			json_add_string "" ""
@@ -783,11 +860,31 @@ method_request() {
 	ms_proxy "$id" "$path" "$body"
 }
 
-# `get {id, path, body}` (read access): only calls that change nothing on the
-# adapter. A config read (<bank>/<param>/GET) or one of the status tables the
-# status page reads (bank 0: 0x15 node mask, 0x16 node info, 0x103 PHY rates),
-# with an empty body or one node number. Everything else is refused here,
-# before the adapter is contacted; it needs `request`.
+# What `get` and `mget` (read access) may send: calls that change nothing on
+# the adapter.  A config read (<bank>/<param>/GET), except the privacy
+# passwords and the web login; or a bank 0 status request, which is a SoC
+# command by its low byte and is checked like the router's own (moca_read_ok).
+ms_read_ok() {
+	local path="$1" body="$2" p
+	case "$path" in
+	*/GET)
+		echo "$path" | grep -qE '^[0-9]/0x[0-9a-fA-F]{1,8}/GET$' || return 1
+		case "$(echo "$path" | tr 'A-Z' 'a-z')" in
+		0/0x1049/get|0/0x1400/get|1/0x20e/get) return 1 ;;
+		esac
+		[ -z "$body" ] || [ "$body" = '{"data":[]}' ] ;;
+	0/0x*)
+		p="${path#0/0x}"
+		case "$p" in ""|???*|*[!0-9a-fA-F]*) return 1 ;; esac
+		echo "$body" | grep -qE '^(\{"data":\[([0-9]{1,6}(,[0-9]{1,6}){0,2})?\]\})?$' || return 1
+		set -- $(echo "$body" | tr -cd '0-9,' | tr ',' ' ')
+		moca_read_ok "$(printf '0x10100%02x' "0x$p")" "$1" "$2" "$3" $(($# + 1)) ;;
+	*) return 1 ;;
+	esac
+}
+
+# `get {id, path, body}` (read access): one read, see ms_read_ok.  Everything
+# else is refused before the adapter is contacted; it needs `request`.
 method_get() {
 	local input id path body
 	read -r input
@@ -796,48 +893,82 @@ method_get() {
 	json_get_var path path
 	json_get_var body body
 	path="${path#/}"; path="${path#ms/}"
-	echo "$path" | grep -qE '^([0-9]/0x[0-9a-fA-F]{1,8}/GET|0/0x(15|16|103))$' || {
+	ms_read_ok "$path" "$body" || {
 		json_init; json_add_string error "not a read: $path"; json_dump; return
-	}
-	[ -z "$body" ] || echo "$body" | grep -qE '^\{"data":\[[0-9]*\]\}$' || {
-		json_init; json_add_string error "bad body"; json_dump; return
 	}
 	ms_proxy "$id" "$path" "$body"
 }
 
-# Proxy one /ms call to the configured adapter <id>.
-ms_proxy() {
+# `mget {id, reqs}` (read access): up to 80 reads from one adapter in one call,
+# reqs = "path|n,n;path;...".  Returns {resp: [{code, raw} | {error}, ...]}.
+method_mget() {
+	local input id reqs one path body n=0
+	read -r input
+	json_load "$input"
+	json_get_var id id
+	json_get_var reqs reqs
+	MS_JAR=""
+	json_init
+	json_add_array resp
+	local IFS=';'
+	for one in $reqs; do
+		IFS=' '
+		n=$((n + 1)); [ $n -le 80 ] || break
+		path="${one%%|*}"; body=""
+		case "$one" in *"|"*) body="{\"data\":[${one#*|}]}" ;; esac
+		path="${path#/}"; path="${path#ms/}"
+		json_add_object ""
+		if ms_read_ok "$path" "$body"; then
+			ms_call "$id" "$path" "$body"
+			if [ -n "$MS_ERR" ]; then
+				json_add_string error "$MS_ERR"
+			else
+				json_add_int code "$MS_CODE"
+				json_add_string raw "$MS_RAW"
+			fi
+		else
+			json_add_string error "not a read: $path"
+		fi
+		json_close_object
+		IFS=';'
+	done
+	json_close_array
+	[ -n "$MS_JAR" ] && rm -f "$MS_JAR"
+	json_dump
+}
+
+# ms_call <id> <path> <body>: one /ms call to the configured adapter <id>.
+# Sets MS_CODE and MS_RAW, or MS_ERR.  The csrf cookie jar MS_JAR is kept for
+# the caller's next call to the same adapter; the caller removes it.
+ms_call() {
 	local id="$1" path="$2" body="$3"
 
-	[ -n "$id" ] && [ -n "$path" ] || {
-		json_init; json_add_string error "missing id/path"; json_dump; return
-	}
+	MS_CODE=0; MS_RAW=""; MS_ERR=""
+
+	[ -n "$id" ] && [ -n "$path" ] || { MS_ERR="missing id/path"; return; }
 
 	# Resolve target + creds strictly from UCI (never from the caller).
 	. /lib/functions.sh
 	config_load "$CFG"
-	local host username password vendor enabled tmo
+	local host username password vendor enabled tmo mac
 	config_get host     "$id" host ""
 	config_get username "$id" username ""
 	config_get password "$id" password ""
 	config_get vendor   "$id" vendor "generic"
 	config_get enabled  "$id" enabled 1
-	[ -n "$host" ] || {
-		json_init; json_add_string error "unknown adapter"; json_dump; return
-	}
+	config_get mac      "$id" mac ""
+	[ -n "$host" ] || { MS_ERR="unknown adapter"; return; }
 
 	# Credentials: per-adapter override if set, else the vendor factory default.
 	local def; def="$(vendor_default_cred "$vendor")"
 	[ -n "$username" ] || username="${def%%:*}"
 	[ -n "$password" ] || password="${def#*:}"
-	[ "$enabled" = 1 ] || {
-		json_init; json_add_string error "adapter disabled"; json_dump; return
-	}
+	[ "$enabled" = 1 ] || { MS_ERR="adapter disabled"; return; }
 
 	# Sanitize the path: only bank/param/verb tokens, no scheme/host/traversal.
 	case "$path" in
 		*..*|*/.*|*"//"*|http*|*" "*)
-			json_init; json_add_string error "bad path"; json_dump; return ;;
+			MS_ERR="bad path"; return ;;
 	esac
 	path="${path#/}"; path="${path#ms/}"
 
@@ -847,40 +978,58 @@ ms_proxy() {
 	# Writes (PUT / action endpoints) need the csrf_token cookie echoed back in
 	# an X-CSRF-TOKEN header; reads (.../GET) don't.  Fetch it from the adapter
 	# root first (newer firmware enforces it; older firmware just ignores it).
-	local jar="" tok=""
+	reach_open "$host" "$mac" || { MS_ERR="no route to $host on $BR (another subnet needs the adapter's MAC)"; return; }
+
+	local tok=""
 	case "$path" in
 		*/GET) ;;
 		*)
-			jar="/tmp/.moca_csrf.$$"
-			curl -s -m "$tmo" -c "$jar" -H "$(basic_hdr "$username:$password")" \
-				-o /dev/null "http://$host/" 2>/dev/null
-			tok="$(awk '/csrf_token/{print $7}' "$jar" 2>/dev/null)"
+			if [ -z "$MS_JAR" ] || [ ! -s "$MS_JAR" ]; then
+				MS_JAR="/tmp/.moca_csrf.$$"
+				curl -s -m "$tmo" --interface "$BR" -c "$MS_JAR" -H "$(basic_hdr "$username:$password")" \
+					-o /dev/null "http://$host/" 2>/dev/null
+			fi
+			tok="$(awk '/csrf_token/{print $7}' "$MS_JAR" 2>/dev/null)"
 		;;
 	esac
 
 	# Build the curl argv via positional params (keeps the header's space safe).
-	set -- -s -m "$tmo" -w '___CODE___%{http_code}' \
+	set -- -s -m "$tmo" --interface "$BR" -w '___CODE___%{http_code}' \
 		-H "$(basic_hdr "$username:$password")" \
 		-H 'Content-Type: application/x-www-form-urlencoded' \
 		-H 'Accept: text/html, */*'
-	[ -n "$tok" ] && set -- "$@" -b "$jar" -H "X-CSRF-TOKEN: $tok"
+	[ -n "$tok" ] && set -- "$@" -b "$MS_JAR" -H "X-CSRF-TOKEN: $tok"
 	set -- "$@" --data "$body" -X POST "http://$host/ms/$path"
 
 	# Split the body from the HTTP code with a literal token (ash has no $'\n').
 	local out code raw
 	out="$(curl "$@" 2>/dev/null)"
-	[ -n "$jar" ] && rm -f "$jar"
+	reach_close "$host"
 
 	code="${out##*___CODE___}"
 	raw="${out%%___CODE___*}"
 	[ -n "$code" ] || code=0
 	case "$code" in *[!0-9]*) code=0 ;; esac
 
-	# Return the HTTP code and the adapter's raw {"data":[...]} body; the LuCI
-	# view parses the JSON (all param semantics live client-side).
+	MS_CODE="$code"; MS_RAW="$raw"
+	[ "$code" = 0 ] && MS_ERR="no answer from $host"
+	[ "$code" = 401 ] && MS_ERR="login refused by $host (set the adapter's password)"
+}
+
+# Proxy one /ms call and return the HTTP code and the adapter's raw
+# {"data":[...]} body; the LuCI view parses it.
+ms_proxy() {
+	MS_JAR=""
+	ms_call "$@"
+	[ -n "$MS_JAR" ] && rm -f "$MS_JAR"
 	json_init
-	json_add_int code "$code"
-	json_add_string raw "$raw"
+	if [ -n "$MS_ERR" ]; then
+		json_add_string error "$MS_ERR"
+		json_add_int code "$MS_CODE"
+	else
+		json_add_int code "$MS_CODE"
+		json_add_string raw "$MS_RAW"
+	fi
 	json_dump
 }
 
@@ -903,6 +1052,10 @@ case "$1" in
 		json_add_string id ""
 		json_add_string path ""
 		json_add_string body ""
+		json_close_object
+		json_add_object mget
+		json_add_string id ""
+		json_add_string reqs ""
 		json_close_object
 		json_add_object discover
 		json_close_object
@@ -956,6 +1109,7 @@ case "$1" in
 			list)       method_list ;;
 			request)    method_request ;;
 			get)        method_get ;;
+			mget)       method_mget ;;
 			discover)   method_discover ;;
 			census)     method_census ;;
 			scan)       method_scan ;;
