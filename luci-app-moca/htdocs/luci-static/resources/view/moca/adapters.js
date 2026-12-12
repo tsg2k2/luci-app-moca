@@ -4,6 +4,7 @@
 'require ui';
 'require uci';
 'require rpc';
+'require moca.common as mc';
 
 /*
  * Adapters — manage standalone MoCA adapters (Frontier FC252/FCA251, Verizon
@@ -61,11 +62,6 @@ function mget(id, reqs) {
 		return out;
 	});
 }
-function readCfg(id, bank, pid) {
-	return ms(id, bank + '/' + pid + '/GET').then(function(r) {
-		return (r.data && r.data.length) ? parseInt(r.data[0], 16) : null;
-	});
-}
 function writeCfg(id, bank, pid, value) {
 	return ms(id, bank + '/' + pid + '/PUT', '{"data":[' + value + ']}');
 }
@@ -75,15 +71,19 @@ function writeCfgWords(id, bank, pid, words) {
 }
 function action(id, path) { return callRequest(id, path, '{"data":[]}').then(unpack); }
 
-/* IPv4 <-> single 32-bit word */
+/* IPv4 -> single 32-bit word (the other way is mc.ip) */
 function ip2word(s) {
 	var p = String(s).split('.');
 	if (p.length !== 4) return null;
 	var v = 0;
-	for (var i = 0; i < 4; i++) { var b = parseInt(p[i], 10); if (isNaN(b) || b < 0 || b > 255) return null; v = (v * 256) + b; }
+	for (var i = 0; i < 4; i++) {
+		if (!/^\d+$/.test(p[i])) return null;
+		var b = parseInt(p[i], 10);
+		if (b > 255) return null;
+		v = (v * 256) + b;
+	}
 	return v >>> 0;
 }
-function word2ip(v) { return (v>>>24 & 0xff)+'.'+(v>>16 & 0xff)+'.'+(v>>8 & 0xff)+'.'+(v & 0xff); }
 
 /* ASCII string <-> big-endian 32-bit words, 0xFF padded (the /ms string format) */
 function str2words(s, nwords) {
@@ -99,31 +99,7 @@ function str2words(s, nwords) {
 	}
 	return w;
 }
-function words2str(arr) {
-	var s = '';
-	(arr || []).forEach(function(hx) {
-		var v = parseInt(hx, 16) >>> 0;
-		for (var sh = 24; sh >= 0; sh -= 8) {
-			var c = (v >> sh) & 0xff;
-			if (c === 0xff || c === 0) continue;
-			s += String.fromCharCode(c);
-		}
-	});
-	return s;
-}
-function hex2mac(hi, lo) {
-	function b(v, s) { return ('0' + ((v >> s) & 0xff).toString(16)).slice(-2); }
-	return [ b(hi,24), b(hi,16), b(hi,8), b(hi,0), b(lo,24), b(lo,16) ].join(':');
-}
-function mocaVerStr(v) { return ((v >> 4) & 0xf) + '.' + (v & 0xf); }
-
 /* ---- live device panel ---- */
-function statusRow(label, value) {
-	return E('tr', { 'class': 'tr' }, [
-		E('td', { 'class': 'td left', 'width': '33%' }, label),
-		E('td', { 'class': 'td left' }, value)
-	]);
-}
 
 /* word helpers: the adapter answers with "0x%08x" strings */
 function W(d, i) { return (d && i < d.length) ? (parseInt(d[i], 16) >>> 0) : 0; }
@@ -142,58 +118,77 @@ function wordsAscii(d, from) {
 	}
 	return s;
 }
-function maskNodes(mask) {
-	var ids = [];
-	for (var n = 0; n < 16; n++) if (mask & (1 << n)) ids.push(n);
-	return ids;
-}
 function errBox(target, msg) {
 	target.innerHTML = '';
-	target.appendChild(E('p', { 'class': 'alert-message warning' }, msg));
+	target.appendChild(E('p', { 'class': 'alert-message warning' }, [ msg ]));
 }
 
 /* Status: what the adapter says about itself.  Bank 0 status requests are the
  * adapter's own SoC commands: 0x15 local info, 0x1 SoC status, 0x13 Ethernet
  * side counters, 0x93 bridge counters, 0x24 beacon channel. */
+var STATUS_REQS = [
+	[ '0/0x15', _('local info') ], [ '0/0x1', _('chip health') ],
+	[ '0/0x13|0', _('Ethernet side counters') ], [ '0/0x93|0', _('bridge counters') ],
+	[ '0/0x24', _('beacon channel') ], [ '1/0x303/GET', _('chip type') ],
+	[ '1/0x20b/GET', _('management address') ], [ '0/0x1003/GET', _('channel frequency') ]
+];
+
+function chipText(v) {
+	return (v == null || isNaN(v)) ? '–' : (CHIPS[v - 0x15] || _('chip type 0x%x').format(v));
+}
+
 function renderStatus(id, target) {
 	target.innerHTML = '';
 	target.appendChild(E('em', {}, _('Querying adapter…')));
-	mget(id, [ '0/0x15', '0/0x1', '0/0x13|0', '0/0x93|0', '0/0x24',
-	           '1/0x303/GET', '1/0x20b/GET', '0/0x1003/GET' ]).then(function(r) {
-		var li = r[0], soc = r[1], eph = r[2], ecb = r[3], misc = r[4];
+	mget(id, STATUS_REQS.map(function(q) { return q[0]; })).then(function(r) {
+		var li = r[0], soc = mc.decSoc(mc.words(r[1].data)), eph = mc.decEphy(mc.words(r[2].data)),
+		    crc = mc.decCrc(mc.words(r[3].data)), misc = r[4];
 		if (li.error && r[5].error)
 			return errBox(target, _('The adapter did not answer: ') + (li.error || r[5].error));
 		var chip = (r[5].data && r[5].data.length) ? W(r[5].data, 0) : null;
 		var rows = [];
-		rows.push([ _('Chip'), chip == null ? '–' : (CHIPS[chip - 0x15] || ('chip 0x' + chip.toString(16))) ]);
+		rows.push([ _('Chip'), chipText(chip) ]);
 		if (li.data && li.data.length > 22) {
-			var d = li.data, self = W(d, 0), nc = W(d, 1), mask = W(d, 12), ver = W(d, 11);
+			var d = li.data, self = W(d, 0), nc = W(d, 1), backup = W(d, 3);
 			rows.push([ _('Firmware'), wordsAscii(d, 21) || '–' ]);
-			rows.push([ _('Node ID'), self + (self === nc ? ' (' + _('network coordinator') + ')' : '') ]);
-			rows.push([ _('Network coordinator'), _('node %d').format(nc) + ', ' +
-				_('next node %d, backup node %d').format(W(d, 2), W(d, 3)) ]);
-			rows.push([ _('MoCA version'), mocaVerStr(ver) ]);
-			rows.push([ _('Link'), W(d, 5) ? _('up') : _('down') ]);
-			rows.push([ _('Nodes on the coax'), maskNodes(mask).join(', ') +
-				' (' + _('mask') + ' 0x' + mask.toString(16) + ')' ]);
+			rows.push([ _('This adapter'), _('node %d').format(self) +
+				(self === nc ? ' (' + _('coordinator') + ')'
+					: (self === backup ? ' (' + _('backup coordinator') + ')' : '')), _('Node ID') ]);
+			rows.push([ _('Network coordinator'), mc.nodeRef(nc), _('NC: the node that schedules the coax') ]);
+			rows.push([ _('Backup coordinator'), mc.nodeRef(backup), _('Backup NC') ]);
+			rows.push([ _('Next coordinator'), mc.nodeRef(W(d, 2)), _('Next NC') ]);
+			rows.push([ _('MoCA version'), mc.mocaVersion(W(d, 11)) ]);
+			rows.push([ _('Coax link'), W(d, 5) ? _('Up') : _('Down') ]);
+			rows.push([ _('Nodes on the coax'), mc.nodeList(W(d, 12)),
+				_('Active node mask 0x%x').format(W(d, 12)) ]);
 		} else {
 			rows.push([ _('Coax state'), li.error || _('not reported') ]);
 		}
-		if (r[6].data && r[6].data.length) rows.push([ _('Management IP'), word2ip(W(r[6].data, 0)) ]);
-		if (misc.data && misc.data.length > 1) rows.push([ _('Beacon channel'), W(misc.data, 1) + ' MHz' ]);
-		else if (r[7].data && r[7].data.length) rows.push([ _('Last operating freq'), W(r[7].data, 0) + ' MHz' ]);
-		if (soc.data && soc.data.length > 5)
-			rows.push([ _('SoC health'), (W(soc.data, 0) === 1 ? _('ok') : _('FAULT, code 0x%x').format(W(soc.data, 1))) +
-				', ' + _('baseband %d °C, RF %d °C').format(W(soc.data, 4), W(soc.data, 5)) ]);
-		if (eph.data && eph.data.length > 11)
-			rows.push([ _('Ethernet port'), _('%d frames in, %d out, %d lost').format(
-				W(eph.data, 3) * 4294967296 + W(eph.data, 2), W(eph.data, 9) * 4294967296 + W(eph.data, 8),
-				W(eph.data, 11) * 4294967296 + W(eph.data, 10)) ]);
-		if (ecb.data && ecb.data.length > 16)
-			rows.push([ _('Coax receive CRC errors'), String(W(ecb.data, 15) + W(ecb.data, 16)) ]);
+		if (r[6].data && r[6].data.length) rows.push([ _('Management address'), mc.ip(W(r[6].data, 0)) ]);
+		if (misc.data && misc.data.length > 1) rows.push([ _('Beacon channel'), mc.mhz(W(misc.data, 1)) ]);
+		else if (r[7].data && r[7].data.length)
+			rows.push([ _('Channel frequency (configured)'), mc.mhz(W(r[7].data, 0)),
+				_('Last operating frequency (LOF)') ]);
+		if (soc)
+			rows.push([ _('Chip health'), (soc.healthy ? _('OK') : _('FAULT, code 0x%x').format(soc.fatal)) +
+				', ' + _('baseband %d °C, RF %d °C').format(soc.bbTemp, soc.rfTemp), _('SoC status') ]);
+		if (eph)
+			rows.push([ _('Ethernet port'), _('%s frames in, %s out, %s lost').format(
+				mc.num(eph.in), mc.num(eph.out), mc.badRate(eph.lost, eph.out)) ]);
+		if (crc)
+			rows.push([ _('Coax receive CRC failures'),
+				_('%s (aggregated frames %s, single frames %s)').format(mc.num(crc.aggregate + crc.frame),
+					mc.num(crc.aggregate), mc.num(crc.frame)) ]);
+
+		var raw = [];
+		STATUS_REQS.forEach(function(q, i) {
+			raw.push(q[0] + '  (' + q[1] + ')');
+			raw.push(r[i].error ? '  ' + r[i].error
+				: ((r[i].data && r[i].data.length) ? mc.wordsText(mc.words(r[i].data)) : '  ' + _('empty answer')));
+		});
 		target.innerHTML = '';
-		target.appendChild(E('table', { 'class': 'table' },
-			rows.map(function(x) { return statusRow(x[0], x[1]); })));
+		target.appendChild(mc.kvTable(rows));
+		target.appendChild(mc.rawBlock(raw.join('\n')));
 	}).catch(function(e) {
 		errBox(target, _('Adapter unreachable or rejected the request: ') + (e.message || e));
 	});
@@ -212,7 +207,7 @@ function nodeReqs(n) {
 function decodeNode(n, r) {
 	var info = r[0].data, out = { node: n, guid: '–', ver: 0, rx: 0, tx: 0, pw: [], snr: [], txp: null, bad: null, err: r[0].error };
 	if (info && info.length > 25) {
-		out.guid = hex2mac(W(info, 0), W(info, 1));
+		out.guid = mc.mac(W(info, 0), W(info, 1));
 		out.ver = W(info, 4) & 0xff;
 		out.good = U64(info, 22); out.bad = U64(info, 24);
 	}
@@ -243,7 +238,8 @@ function renderNetwork(id, target) {
 		var d = r[0].data;
 		if (r[0].error || !d || d.length < 13)
 			return errBox(target, _('The adapter did not report its coax state: ') + (r[0].error || _('short answer')));
-		var self = W(d, 0), nc = W(d, 1), ids = maskNodes(W(d, 12)).filter(function(n) { return n !== self; });
+		var self = W(d, 0), who = { self: self, nc: W(d, 1), backupNc: W(d, 3) };
+		var ids = mc.maskNodes(W(d, 12)).filter(function(n) { return n !== self; });
 		if (!ids.length) {
 			target.innerHTML = '';
 			target.appendChild(E('p', { 'class': 'cbi-value-description' },
@@ -260,27 +256,32 @@ function renderNetwork(id, target) {
 			var tbl = E('table', { 'class': 'table' }, [
 				E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, _('Node')), E('th', { 'class': 'th' }, _('GUID')),
-					E('th', { 'class': 'th' }, _('MoCA')), E('th', { 'class': 'th' }, _('RX / TX Mbit/s')),
-					E('th', { 'class': 'th' }, _('RX power')), E('th', { 'class': 'th' }, _('SNR')),
-					E('th', { 'class': 'th' }, _('TX power')), E('th', { 'class': 'th' }, _('RX frames good / bad'))
+					E('th', { 'class': 'th' }, _('MoCA version')), E('th', { 'class': 'th' }, _('Receive / send rate')),
+					E('th', { 'class': 'th' }, _('Receive power')), E('th', { 'class': 'th' }, _('Signal to noise')),
+					E('th', { 'class': 'th' }, _('Send power')), E('th', { 'class': 'th' }, _('Frames received')),
+					E('th', { 'class': 'th' }, _('Bad frames received'))
 				])
 			]);
 			rows.forEach(function(x) {
 				tbl.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td' }, x.node + (x.node === nc ? ' (NC)' : '')),
-					E('td', { 'class': 'td' }, x.err ? x.err : x.guid),
-					E('td', { 'class': 'td' }, x.ver ? mocaVerStr(x.ver) : '–'),
+					E('td', { 'class': 'td' }, mc.nodeTitle(x.node, who, _('this adapter'))),
+					E('td', { 'class': 'td' }, [ x.err ? x.err : x.guid ]),
+					E('td', { 'class': 'td' }, mc.mocaVersion(x.ver)),
 					E('td', { 'class': 'td' }, (x.rx || x.tx)
-						? Math.round(x.rx / 1e6) + ' / ' + Math.round(x.tx / 1e6) : '–'),
+						? mc.num(x.rx / 1e6) + ' / ' + mc.mbit(x.tx) : '–'),
 					E('td', { 'class': 'td' }, span(x.pw, 'dBm')),
 					E('td', { 'class': 'td' }, span(x.snr, 'dB')),
-					E('td', { 'class': 'td' }, x.txp == null ? '–' : x.txp + ' dBm'),
-					E('td', { 'class': 'td' }, x.bad == null ? '–' : x.good + ' / ' + x.bad)
+					E('td', { 'class': 'td' }, x.txp == null ? '–' : mc.dbm(x.txp)),
+					E('td', { 'class': 'td' }, x.bad == null ? '–' : mc.num(x.good)),
+					E('td', { 'class': 'td', 'style': x.bad > 0 ? 'color:#c00;font-weight:bold' : '' },
+						x.bad == null ? '–' : mc.badRate(x.bad, x.good))
 				]));
 			});
 			target.innerHTML = '';
 			target.appendChild(E('p', { 'class': 'cbi-value-description' },
-				_('The coax as this adapter (node %d) sees it: RX is what it receives from the node, TX what it sends to it.').format(self)));
+				_('The coax as this adapter (node %d) sees it: what it receives from each node and what it ' +
+				  'sends to it. Power and signal to noise are per channel, worst to best; bad frames are ' +
+				  'shown with their share of the frames received.').format(self)));
 			target.appendChild(tbl);
 		});
 	}).catch(function(e) {
@@ -292,32 +293,158 @@ function readCfgRaw(id, bank, pid) {
 	return ms(id, bank + '/' + pid + '/GET').then(function(r) { return r.data || []; });
 }
 
+/*
+ * The adapter's settings, one row each.  type:
+ *   int     a number, with unit / min / max
+ *   choice  named values (a value the list does not have is shown as itself)
+ *   bands   a band mask, as the named tick boxes of the router's own page;
+ *           hw = the parameter whose top bits say which bands the adapter's
+ *           hardware allows (bit 31 = the first band)
+ *   hex     a mask kept as hex, with says(value) -> what it means
+ *   ip      dotted address in one word
+ *   ascii   text packed into words; secret = never read back
+ * term = the adapter's own name for it (tooltip, with the parameter number).
+ */
+var ONOFF = [ [ 0, _('Off') ], [ 1, _('On') ] ];
+
 var CFG_GROUPS = [
-	{ title: _('MoCA / PHY'), params: [
-		{ pid: '0x1003', bank: '0', label: _('Last operating freq (MHz)'), type: 'int', min: 0, max: 1600 },
-		{ pid: '0x1009', bank: '0', label: _('Band mask (hex)'), type: 'hex' },
-		{ pid: '0x100e', bank: '0', label: _('Beacon power'), type: 'int', min: 0, max: 60 },
-		{ pid: '0x10a8', bank: '0', label: _('TX power'), type: 'int', min: 0, max: 60 },
-		{ pid: '0x1002', bank: '0', label: _('Preferred NC (0/1)'), type: 'int', min: 0, max: 1 },
-		{ pid: '0x1001', bank: '0', label: _('Network search (0/1)'), type: 'int', min: 0, max: 1 }
+	{ title: _('Coax'), params: [
+		{ pid: '0x1009', bank: '0', label: _('Frequency bands'), type: 'bands', hw: '0x10f5', term: 'bandMask',
+		  help: _('The bands this adapter may run in.') },
+		{ pid: '0x1003', bank: '0', label: _('Channel frequency'), type: 'int', unit: 'MHz', min: 0, max: 1600,
+		  term: 'LOF (last operating frequency)',
+		  help: _('Frequency of the channel the adapter starts on, 0 to 1600 MHz.') },
+		{ pid: '0x1002', bank: '0', label: _('Prefer to be the coordinator'), type: 'choice',
+		  choices: [ [ 0, _('No') ], [ 1, _('Yes') ] ], term: 'preferredNC' },
+		{ pid: '0x1001', bank: '0', label: _('Search for a network'), type: 'choice', choices: ONOFF,
+		  term: 'networkSearch' },
+		{ pid: '0x100e', bank: '0', label: _('Beacon power level'), type: 'int', min: 0, max: 60, term: 'beaconPwrLevel',
+		  help: _('A chip number, 0 to 60; its unit is not documented.') },
+		{ pid: '0x10a8', bank: '0', label: _('Transmit power level'), type: 'int', min: 0, max: 60, term: 'txPower',
+		  help: _('A chip number, 0 to 60; its unit is not documented.') }
 	] },
 	{ title: _('Privacy'), params: [
-		{ pid: '0x1059', bank: '0', label: _('Security mode (hex)'), type: 'hex' },
-		{ pid: '0x1049', bank: '0', label: _('MoCA password'), type: 'ascii', words: 5, secret: true },
-		{ pid: '0x130D', bank: '0', label: _('Enhanced privacy mode (0-7)'), type: 'int', min: 0, max: 7 },
-		{ pid: '0x1400', bank: '0', label: _('Enhanced privacy password'), type: 'ascii', words: 16, secret: true }
+		{ pid: '0x1059', bank: '0', label: _('Privacy mask'), type: 'hex', term: 'securityModeMask',
+		  says: function(v) { return v ? _('privacy on') : _('privacy off'); },
+		  help: _('Hex. 0 = the coax link is not encrypted.') },
+		{ pid: '0x1049', bank: '0', label: _('Privacy password'), type: 'ascii', words: 5, secret: true,
+		  term: 'mocaPassword' },
+		{ pid: '0x130D', bank: '0', label: _('Enhanced privacy mode'), type: 'choice', term: 'enhPrivacyMode',
+		  choices: [ [ 0, _('Off') ] ].concat([ 1, 2, 3, 4, 5, 6, 7 ].map(function(n) {
+			return [ n, _('Mode %d').format(n) ]; })),
+		  help: _('What each mode stands for is not documented: use the value the other nodes use.') },
+		{ pid: '0x1400', bank: '0', label: _('Enhanced privacy password'), type: 'ascii', words: 16, secret: true,
+		  term: 'enhPrivacyPassword' }
 	] },
-	{ title: _('Device / network'), params: [
-		{ pid: '0x212', bank: '1', label: _('Adapter name (index)'), type: 'int', min: 0, max: 255 },
+	{ title: _('Device and address'), params: [
+		{ pid: '0x212', bank: '1', label: _('Adapter name number'), type: 'int', min: 0, max: 255, term: 'adapterName',
+		  help: _('The adapter keeps its own list of names; this is the position in that list.') },
+		{ pid: '0x217', bank: '1', label: _('Address from DHCP'), type: 'choice', term: 'DHCP',
+		  choices: [ [ 0, _('No, use the address below') ], [ 1, _('Yes') ] ] },
 		{ pid: '0x20b', bank: '1', label: _('IP address'), type: 'ip' },
 		{ pid: '0x210', bank: '1', label: _('Netmask'), type: 'ip' },
-		{ pid: '0x211', bank: '1', label: _('Gateway'), type: 'ip' },
-		{ pid: '0x217', bank: '1', label: _('DHCP (0/1)'), type: 'int', min: 0, max: 1 }
+		{ pid: '0x211', bank: '1', label: _('Gateway'), type: 'ip' }
 	] }
 ];
 
+/* the bands the hardware word allows in the scan: bit 31 is the first band, bit 30 the next */
+function hwBands(v) {
+	var mask = 0;
+	for (var i = 0; i < 8; i++)
+		if ((v >>> (31 - i)) & 1)
+			mask |= (1 << i);
+	return mask;
+}
+
+/*
+ * One setting: its control, how to show a value read from the adapter and
+ * how to turn the control back into what is written ({ value } or { words },
+ * or { error }).
+ */
+function cfgControl(p) {
+	var c = { extra: [] };
+
+	if (p.type === 'bands') {
+		c.picker = new mc.BandPicker('', { allowNone: false });
+		c.node = c.picker.render();
+		c.show = function(v) { c.picker.setValue(String(v)); };
+		c.read = function() {
+			var m = mc.parseMask(c.picker.getValue());
+			if (m == null) return { error: _('not read yet') };
+			if (!c.picker.isValid()) return { error: c.picker.getValidationError() };
+			return { value: '0x' + m.toString(16) };
+		};
+	}
+	else if (p.type === 'choice') {
+		c.node = E('select', { 'class': 'cbi-input-select' }, p.choices.map(function(ch) {
+			return E('option', { 'value': ch[0] }, ch[1]);
+		}));
+		c.node.selectedIndex = -1;
+		c.show = function(v) {
+			if (!p.choices.some(function(ch) { return ch[0] === v; }))
+				c.node.appendChild(E('option', { 'value': v }, _('%d (not a known value)').format(v)));
+			c.node.value = String(v);
+		};
+		c.read = function() {
+			return (c.node.value === '') ? { error: _('not read yet') } : { value: parseInt(c.node.value, 10) };
+		};
+	}
+	else {
+		c.input = E('input', { 'type': 'text', 'class': 'cbi-input-text',
+			'style': p.type === 'ascii' ? 'width:16em' : 'width:9em' });
+		c.node = c.input;
+		if (p.unit)
+			c.extra.push(E('span', { 'style': 'margin-left:.4em' }, p.unit));
+		if (p.secret) {
+			c.input.type = 'password';
+			c.input.placeholder = _('not shown; type to change');
+		}
+		if (p.says) {
+			c.said = E('span', { 'style': 'margin-left:.6em;color:#888' });
+			c.extra.push(c.said);
+			c.input.addEventListener('input', function() {
+				var m = mc.parseMask(c.input.value);
+				c.said.textContent = (m == null) ? '' : p.says(m);
+			});
+		}
+		c.show = function(v) {
+			if (p.type === 'hex') c.input.value = '0x' + v.toString(16);
+			else if (p.type === 'ip') c.input.value = mc.ip(v);
+			else c.input.value = String(v);
+			if (c.said) c.said.textContent = p.says(v);
+		};
+		c.read = function() {
+			var raw = (c.input.value || '').trim();
+			if (p.type === 'ip') {
+				var ipw = ip2word(raw);
+				return (ipw == null) ? { error: _('not an IPv4 address') } : { value: '0x' + ipw.toString(16) };
+			}
+			if (p.type === 'ascii') {
+				if (p.secret && raw === '')
+					return { error: _('type the new value first') };
+				return { words: str2words(raw, p.words || 5) };
+			}
+			if (p.type === 'hex') {
+				var m = mc.parseMask(raw);
+				return (m == null) ? { error: _('not a number') } : { value: '0x' + m.toString(16) };
+			}
+			if (!/^\d+$/.test(raw))
+				return { error: _('not a number') };
+			var val = parseInt(raw, 10);
+			if ((p.min != null && val < p.min) || (p.max != null && val > p.max))
+				return { error: _('allowed: %d to %d').format(p.min, p.max) };
+			return { value: val };
+		};
+	}
+	return c;
+}
+
 function renderConfig(id, target) {
 	target.innerHTML = '';
+	target.appendChild(E('p', { 'class': 'cbi-value-description' },
+		_('The adapter\'s own settings, read from it now. "Set" writes that one value to the adapter; ' +
+		  'a new address is taken when the adapter restarts (Actions). Passwords are never read ' +
+		  'back: type one to change it. Hover over a name for the adapter\'s own term.')));
 
 	CFG_GROUPS.forEach(function(grp) {
 		target.appendChild(E('h4', {}, grp.title));
@@ -325,44 +452,28 @@ function renderConfig(id, target) {
 		target.appendChild(tbl);
 
 		grp.params.forEach(function(p) {
-			var input = E('input', { 'type': 'text', 'class': 'cbi-input-text',
-				'style': p.type === 'ascii' ? 'width:16em' : 'width:9em' });
+			var c = cfgControl(p);
 			var btn = E('button', { 'class': 'cbi-button cbi-button-save' }, _('Set'));
 			var st = E('span', { 'style': 'margin-left:.5em' });
+			var note = E('div', { 'class': 'cbi-value-description' }, p.help || '');
 
-			if (p.secret) {
-				input.type = 'password';
-				input.placeholder = _('not shown; type to change');
-			}
-			else readCfgRaw(id, p.bank, p.pid).then(function(d) {
-				if (!d.length) return;
-				var v = parseInt(d[0], 16) >>> 0;
-				if (p.type === 'hex') input.value = '0x' + v.toString(16);
-				else if (p.type === 'ip') input.value = word2ip(v);
-				else if (p.type === 'ascii') input.value = words2str(d);
-				else input.value = String(v);
-			});
+			if (!p.secret)
+				readCfgRaw(id, p.bank, p.pid).then(function(d) {
+					if (d.length) c.show(parseInt(d[0], 16) >>> 0);
+				});
+			if (p.hw)
+				readCfgRaw(id, p.bank, p.hw).then(function(d) {
+					if (!d.length) return;
+					note.textContent = (p.help ? p.help + ' ' : '') +
+						_('Bands this adapter is built to scan: %s.').format(mc.bandText(hwBands(parseInt(d[0], 16) >>> 0)));
+				});
 
 			btn.addEventListener('click', function() {
-				var raw = (input.value || '').trim(), w;
+				var v = c.read();
 				st.style.color = '';
-				if (p.type === 'ip') {
-					var ipw = ip2word(raw);
-					if (ipw == null) { st.textContent = _('invalid'); st.style.color = '#c00'; return; }
-					w = writeCfg(id, p.bank, p.pid, '0x' + ipw.toString(16));
-				} else if (p.type === 'ascii') {
-					w = writeCfgWords(id, p.bank, p.pid, str2words(raw, p.words || 5));
-				} else if (p.type === 'hex') {
-					w = writeCfg(id, p.bank, p.pid, raw);
-				} else {
-					var val = parseInt(raw, 10);
-					if (isNaN(val) || (p.min != null && val < p.min) || (p.max != null && val > p.max)) {
-						st.textContent = _('invalid'); st.style.color = '#c00'; return;
-					}
-					w = writeCfg(id, p.bank, p.pid, val);
-				}
+				if (v.error) { st.textContent = v.error; st.style.color = '#c00'; return; }
 				st.textContent = _('saving…');
-				w.then(function(r) {
+				(v.words ? writeCfgWords(id, p.bank, p.pid, v.words) : writeCfg(id, p.bank, p.pid, v.value)).then(function(r) {
 					var ok = !r.error;
 					st.textContent = ok ? _('saved') : r.error;
 					st.style.color = ok ? '#080' : '#c00';
@@ -370,8 +481,13 @@ function renderConfig(id, target) {
 			});
 
 			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '40%' }, p.label),
-				E('td', { 'class': 'td left' }, [ input, ' ', btn, st ])
+				E('td', { 'class': 'td left', 'width': '33%', 'style': 'vertical-align:top',
+					'title': (p.term ? p.term + ', ' : '') + _('parameter %s/%s').format(p.bank, p.pid) }, p.label),
+				E('td', { 'class': 'td left' }, [
+					E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:flex-start;gap:.4em' },
+						[ c.node ].concat(c.extra, [ btn, st ])),
+					note
+				])
 			]));
 		});
 	});
@@ -438,8 +554,8 @@ return view.extend({
 		var adapters = data[0] || [];
 
 		var m = new form.Map('moca_other', _('Adapter inventory'),
-			_('Standalone MoCA adapters the router manages over each adapter\'s HTTP /ms ' +
-			  'API. Credentials stay on the router.'));
+			_('Standalone MoCA adapters the router manages through each adapter\'s own web ' +
+			  'interface. Credentials stay on the router.'));
 		var s = m.section(form.GridSection, 'adapter', _('Adapters'));
 		s.addremove = true;
 		s.anonymous = false;
@@ -475,8 +591,10 @@ return view.extend({
 		var deepBtn = E('button', { 'class': 'cbi-button' }, _('Deep scan'));
 		function chipName(v) {
 			var n = parseInt(v, 16);
-			return (!isNaN(n) && CHIPS[n - 0x15]) ? CHIPS[n - 0x15] : (v ? ('chip ' + v) : '–');
+			return (v && !isNaN(n)) ? chipText(n) : '–';
 		}
+		/* how the scan came by the address */
+		var VIA = { scan: _('coax scan'), arp: _('address only'), dhcp: _('DHCP lease'), 'static': _('factory address') };
 		function waitFor(status) {
 			return status().then(function(r) {
 				if (r.state != 'running')
@@ -506,7 +624,7 @@ return view.extend({
 					E('tr', { 'class': 'tr table-titles' }, [
 						E('th', { 'class': 'th' }, _('IP')), E('th', { 'class': 'th' }, _('MAC')),
 						E('th', { 'class': 'th' }, _('Chip')), E('th', { 'class': 'th' }, _('Vendor')),
-						E('th', { 'class': 'th' }, _('Via')), E('th', { 'class': 'th' }, '')
+						E('th', { 'class': 'th' }, _('Found by')), E('th', { 'class': 'th' }, '')
 					])
 				]);
 				found.forEach(function(a) {
@@ -540,7 +658,7 @@ return view.extend({
 						E('td', { 'class': 'td' }, a.mac || '–'),
 						E('td', { 'class': 'td' }, a.chip ? chipName(a.chip) : '–'),
 						E('td', { 'class': 'td' }, a.chip ? vlabel : _('login not known')),
-						E('td', { 'class': 'td' }, a.via),
+						E('td', { 'class': 'td' }, VIA[a.via] || a.via),
 						E('td', { 'class': 'td' }, a.chip ? [ adopt, ' ', mv ] : withPw)
 					]));
 				});
