@@ -495,21 +495,25 @@ function renderConfig(id, target) {
 
 function renderActions(id, target) {
 	target.innerHTML = '';
-	function actBtn(label, path, cls, confirmMsg) {
+	/* goneOk: the adapter restarts before it answers, so no answer is the
+	 * expected result of that command. */
+	function actBtn(label, path, cls, confirmMsg, okMsg, goneOk) {
 		var b = E('button', { 'class': 'cbi-button ' + cls, 'style': 'margin-right:.5em' }, label);
 		b.addEventListener('click', function() {
 			if (!confirm(confirmMsg)) return;
 			action(id, path).then(function(r) {
-				ui.addNotification(null, E('p', {},
-					!r.error ? _('Command accepted by the adapter.') : r.error));
+				var ok = !r.error || (goneOk && r.code === 0);
+				ui.addNotification(null, E('p', {}, ok ? okMsg : r.error));
 			});
 		});
 		return b;
 	}
 	target.appendChild(actBtn(_('Reboot adapter'), '1/0xb00', 'cbi-button-reset',
-		_('Reboot this MoCA adapter? The coax link will drop briefly.')));
+		_('Reboot this MoCA adapter? The coax link will drop briefly.'),
+		_('The adapter is restarting. It is back on the coax in about a minute.'), true));
 	target.appendChild(actBtn(_('Factory restore'), '1/0xb01', 'cbi-button-negative',
-		_('Factory-restore this adapter? All its settings (incl. IP) reset to defaults.')));
+		_('Factory-restore this adapter? All its settings, its address included, go back to the defaults.'),
+		_('Factory settings restored. They take effect when the adapter restarts; it then answers on its factory address and has to be found again with a scan.'), false));
 }
 
 function deviceCard(a) {
