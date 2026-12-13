@@ -95,8 +95,8 @@ return view.extend({
 
 		o = s.taboption('basic', mc.BandMask, 'freq_band_mask', _('Frequency bands'),
 			_('The bands this node may run in. A home network normally uses D extended alone. ' +
-			  'D-low and D-high are the two halves of it: a network that runs in one half ' +
-			  'leaves the other half to a second network on the same coax, at a lower rate ' +
+			  'D-low and D-high are the two parts of it: a network that runs in one part ' +
+			  'leaves the other part to a second network on the same coax, at a lower rate ' +
 			  'for both. This router\'s coax port carries the D bands only. ' +
 			  '(Chip term: frequency band mask.)'));
 		o.builtin = mc.bandText(1);

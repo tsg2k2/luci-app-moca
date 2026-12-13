@@ -341,14 +341,24 @@ var BandPicker = ui.AbstractElement.extend({
 				'id': id,
 				'type': 'checkbox',
 				'class': 'cbi-input-checkbox',
+				'style': 'margin:0;flex:none',
 				'value': b.bit,
 				'disabled': o.disabled ? '' : null
 			});
-			self.listEl.appendChild(E('label', {
-				'for': id,
-				'style': 'display:inline-block;min-width:18em;margin:.3em 0;' +
-					'cursor:pointer;white-space:nowrap'
-			}, [ box, ' ', bandLabel(b) ]));
+			/* The box beside its label, not inside it: themes shift a
+			 * check box that is a child of a label.
+			 */
+			self.listEl.appendChild(E('span', {
+				'class': 'cbi-checkbox',
+				'style': 'display:inline-flex;align-items:center;height:auto;' +
+					'min-width:18em;margin:.3em 0'
+			}, [
+				box,
+				E('label', {
+					'for': id,
+					'style': 'margin:0 0 0 .5em;cursor:pointer;white-space:nowrap'
+				}, [ bandLabel(b) ])
+			]));
 			return box;
 		});
 		frame.appendChild(this.listEl);
@@ -388,7 +398,7 @@ var BandPicker = ui.AbstractElement.extend({
 		this.boxes.forEach(function(box, i) {
 			var bit = 1 << BANDS[i].bit;
 			box.checked = (mask != null) && !!(mask & bit);
-			box.parentNode.style.display = ((offer & bit) || box.checked) ? 'inline-block' : 'none';
+			box.parentNode.style.display = ((offer & bit) || box.checked) ? 'inline-flex' : 'none';
 		});
 		this.refresh();
 	},
