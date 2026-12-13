@@ -322,7 +322,7 @@ var BandPicker = ui.AbstractElement.extend({
 	render: function() {
 		var self = this, o = this.options;
 		var uid = o.id || ('moca-bands-' + (++pickerSeq));
-		var frame = E('div', { 'id': o.id, 'class': 'moca-bandpicker' });
+		var frame = E('div', { 'id': o.id, 'class': 'moca-bandpicker', 'style': 'text-align:left' });
 
 		this.modeEl = null;
 		if (o.allowEmpty) {
@@ -334,7 +334,7 @@ var BandPicker = ui.AbstractElement.extend({
 			frame.appendChild(this.modeEl);
 		}
 
-		this.listEl = E('div', { 'style': 'margin:.5em 0;max-width:56em' });
+		this.listEl = E('div', { 'style': 'margin:.5em 0' });
 		this.boxes = BANDS.map(function(b) {
 			var id = 'widget.%s.%d'.format(uid, b.bit);
 			var box = E('input', {
@@ -350,13 +350,13 @@ var BandPicker = ui.AbstractElement.extend({
 			 */
 			self.listEl.appendChild(E('span', {
 				'class': 'cbi-checkbox',
-				'style': 'display:inline-flex;align-items:center;height:auto;' +
-					'min-width:18em;margin:.3em 0'
+				'style': 'display:flex;align-items:center;justify-content:flex-start;' +
+					'height:auto;margin:0;padding:.2em 0;break-inside:avoid'
 			}, [
 				box,
 				E('label', {
 					'for': id,
-					'style': 'margin:0 0 0 .5em;cursor:pointer;white-space:nowrap'
+					'style': 'margin:0 0 0 .5em;cursor:pointer;text-align:left'
 				}, [ bandLabel(b) ])
 			]));
 			return box;
@@ -398,7 +398,7 @@ var BandPicker = ui.AbstractElement.extend({
 		this.boxes.forEach(function(box, i) {
 			var bit = 1 << BANDS[i].bit;
 			box.checked = (mask != null) && !!(mask & bit);
-			box.parentNode.style.display = ((offer & bit) || box.checked) ? 'inline-flex' : 'none';
+			box.parentNode.style.display = ((offer & bit) || box.checked) ? 'flex' : 'none';
 		});
 		this.refresh();
 	},
