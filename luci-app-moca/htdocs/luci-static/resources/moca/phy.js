@@ -17,8 +17,8 @@
  *       loading, w82 SNR (dB).
  */
 
-var callStat = rpc.declare({ object: 'moca', method: 'stat', params: [ 'cmds' ], expect: { resp: [] } });
-var callSpectrum = rpc.declare({ object: 'moca', method: 'spectrum', params: [ 'node', 'start', 'end' ], expect: {} });
+var callStat = rpc.declare({ object: 'moca', method: 'stat', nobatch: true, params: [ 'cmds' ], expect: { resp: [] } });
+var callSpectrum = rpc.declare({ object: 'moca', method: 'spectrum', nobatch: true, params: [ 'node', 'start', 'end' ], expect: {} });
 
 var NODE_STATE = [ _('inactive'), _('assigned'), _('MAP active'), _('admitted'), _('active'),
 	_('low-power idle'), _('standby'), _('sleep') ];

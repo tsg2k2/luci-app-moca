@@ -14,10 +14,10 @@
  * a "Manage (web)" link to that adapter's HTTP control on the Adapters tab.
  */
 
-var callCensus = rpc.declare({ object: 'moca', method: 'census', expect: {} });
-var callNodeReset = rpc.declare({ object: 'moca', method: 'node_reset',
+var callCensus = rpc.declare({ object: 'moca', method: 'census', nobatch: true, expect: {} });
+var callNodeReset = rpc.declare({ object: 'moca', method: 'node_reset', nobatch: true,
 	params: [ 'nodemask', 'seconds' ], expect: {} });
-var callNodeCmd = rpc.declare({ object: 'moca', method: 'node_cmd',
+var callNodeCmd = rpc.declare({ object: 'moca', method: 'node_cmd', nobatch: true,
 	params: [ 'cmd' ], expect: {} });
 var callList = rpc.declare({ object: 'moca', method: 'list', expect: { adapters: [] } });
 

@@ -14,17 +14,17 @@
  */
 
 var callList = rpc.declare({ object: 'moca', method: 'list', expect: { adapters: [] } });
-var callRequest = rpc.declare({ object: 'moca', method: 'request',
+var callRequest = rpc.declare({ object: 'moca', method: 'request', nobatch: true,
 	params: [ 'id', 'path', 'body' ], expect: {} });
-var callGet = rpc.declare({ object: 'moca', method: 'get',
+var callGet = rpc.declare({ object: 'moca', method: 'get', nobatch: true,
 	params: [ 'id', 'path', 'body' ], expect: {} });
-var callMget = rpc.declare({ object: 'moca', method: 'mget',
+var callMget = rpc.declare({ object: 'moca', method: 'mget', nobatch: true,
 	params: [ 'id', 'reqs' ], expect: {} });
 var callScan = rpc.declare({ object: 'moca', method: 'scan', params: [ 'deep' ], expect: {} });
 var callScanStatus = rpc.declare({ object: 'moca', method: 'scan_status', expect: {} });
-var callReaddress = rpc.declare({ object: 'moca', method: 'readdress',
+var callReaddress = rpc.declare({ object: 'moca', method: 'readdress', nobatch: true,
 	params: [ 'ip', 'mac', 'newip', 'netmask', 'gateway', 'dhcp' ], expect: {} });
-var callAdopt = rpc.declare({ object: 'moca', method: 'adopt',
+var callAdopt = rpc.declare({ object: 'moca', method: 'adopt', nobatch: true,
 	params: [ 'mac', 'ip', 'name', 'vendor', 'username', 'password', 'reserve' ], expect: {} });
 
 var VENDORS = {

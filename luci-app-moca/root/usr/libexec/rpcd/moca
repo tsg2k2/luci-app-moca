@@ -902,7 +902,7 @@ method_get() {
 # `mget {id, reqs}` (read access): up to 80 reads from one adapter in one call,
 # reqs = "path|n,n;path;...".  Returns {resp: [{code, raw} | {error}, ...]}.
 method_mget() {
-	local input id reqs one path body n=0
+	local input id reqs one path body n=0 dead=""
 	read -r input
 	json_load "$input"
 	json_get_var id id
@@ -919,7 +919,14 @@ method_mget() {
 		path="${path#/}"; path="${path#ms/}"
 		json_add_object ""
 		if ms_read_ok "$path" "$body"; then
-			ms_call "$id" "$path" "$body"
+			# an adapter that did not answer once is not asked again in this
+			# call: each try costs the full timeout, and the view gives up at 20 s
+			if [ -n "$dead" ]; then
+				MS_ERR="$dead"
+			else
+				ms_call "$id" "$path" "$body"
+				[ "$MS_CODE" = 0 ] && [ -n "$MS_ERR" ] && dead="$MS_ERR"
+			fi
 			if [ -n "$MS_ERR" ]; then
 				json_add_string error "$MS_ERR"
 			else
@@ -1010,8 +1017,8 @@ ms_call() {
 		out="$(curl "$@" 2>/dev/null)"
 		code="${out##*___CODE___}"
 		raw="${out%%___CODE___*}"
-		[ -n "$code" ] || code=0
-		case "$code" in *[!0-9]*) code=0 ;; esac
+		# curl writes 000 when nothing answered
+		case "$code" in ""|*[!0-9]*|000) code=0 ;; esac
 
 		case "$code" in 400|401|403) ;; *) break ;; esac
 		[ "$try" = 0 ] || break
