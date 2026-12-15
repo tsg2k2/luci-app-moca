@@ -28,7 +28,7 @@ return baseclass.extend({
 					types: [ "count", "derive" ],
 					options: {
 						count_link_drops: { title: "Link drops (total)", noarea: true, color: "ff0000" },
-						derive_frame_drops: { title: "Dropped frames/s", noarea: true, overlay: true, color: "ff8000" }
+						derive_frame_drops: { title: "Coax receive CRC failures/s", noarea: true, overlay: true, color: "ff8000" }
 					}
 				}
 			} ];

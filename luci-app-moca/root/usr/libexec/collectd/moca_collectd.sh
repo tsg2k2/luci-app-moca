@@ -5,7 +5,7 @@
 #
 #   moca/uptime-link            seconds the coax link has been up
 #   moca/count-link_drops       times the link went down since the driver loaded
-#   moca/derive-frame_drops     frames the MoCA chip dropped
+#   moca/derive-frame_drops     frames lost on coax receive (PDU CRC failures)
 #   moca-<guid>/bitrate-rx|tx   PHY rate from/to that node, all channels (bit/s)
 #   moca-<guid>/signal_power-rx receive power, mean over channels (dBm)
 #   moca-<guid>/signal_power-tx transmit power, mean over channels (dBm)
