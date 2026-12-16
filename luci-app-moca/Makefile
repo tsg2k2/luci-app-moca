@@ -10,7 +10,7 @@ LUCI_DEPENDS:=+luci-base +curl +arp-scan +ucode +ucode-mod-fs +ucode-mod-socket
 LUCI_PKGARCH:=all
 
 PKG_LICENSE:=GPL-2.0
-PKG_MAINTAINER:=Yury Ilyanok <yuryster@gmail.com>
+PKG_MAINTAINER:=Yury Ilyanok <yury.ilyanok@gmail.com>
 
 include $(TOPDIR)/feeds/luci/luci.mk
 
