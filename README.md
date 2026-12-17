@@ -41,3 +41,7 @@ make menuconfig   # enable LuCI -> 3. Applications -> luci-app-moca
 
 Requires the `phy-mxl371x` MoCA PHY driver
 (https://github.com/tsg2k2/kmod-phy-mxl371x).
+
+## License
+
+GPL-2.0, see `LICENSE`.
