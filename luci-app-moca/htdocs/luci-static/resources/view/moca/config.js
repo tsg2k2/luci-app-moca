@@ -125,7 +125,13 @@ return view.extend({
 			  '(Chip term: network search.)'));
 		o.value('0', _('Off'));
 		o.value('1', _('On'));
-		o.value('2', _('Mode 2 (chip-specific, not documented)'));
+		/* the chip takes a 2 as well; what it does is not known, so it is not offered */
+		o.load = function(section_id) {
+			var v = form.ListValue.prototype.load.apply(this, arguments);
+			if (v != null && v !== '0' && v !== '1' && (this.keylist || []).indexOf(v) < 0)
+				this.value(v, _('%s (set by hand, not a documented value)').format(v));
+			return v;
+		};
 
 		/* ---- Privacy ---- */
 

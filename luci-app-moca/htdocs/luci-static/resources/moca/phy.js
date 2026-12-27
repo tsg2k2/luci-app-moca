@@ -8,7 +8,8 @@
  * method "stat", which accepts only known-safe reads (see the rpcd script).
  *
  * Profiles (0x1010020 TX, 0x1010021 RX): request [node, type | channel << 16,
- * detail]. Type 0x21 = MoCA 2.5, channel 0-4. Word 0 = valid. detail = 1 adds
+ * detail]. Type 0x21 = MoCA 2.5, channel 0-4; type 0x11 = MoCA 2.0, what a
+ * network of a single channel uses. Word 0 = valid. detail = 1 adds
  * the bit-loading table: 64 words x 8 nibbles, low nibble first, one nibble
  * per subcarrier (512 per 100 MHz channel), value = bits per subcarrier.
  *   TX: w10 power reduction dB (TX power = 5 - min(w10, 30) dBm), w12 rate
@@ -42,8 +43,15 @@ function run(cmds) {
 	});
 }
 
-function profCmd(dir, node, ch, detail) {
-	return (dir === 'tx' ? '0x1010020 ' : '0x1010021 ') + node + ' ' + hex(0x21 | (ch << 16)) + ' ' + (detail ? 1 : 0);
+var M20 = 0x11, M25 = 0x21;
+
+function profCmd(dir, node, ch, detail, type) {
+	return (dir === 'tx' ? '0x1010020 ' : '0x1010021 ') + node + ' ' + hex((type || M25) | (ch << 16)) + ' ' + (detail ? 1 : 0);
+}
+
+/* does any channel of the node carry a rate? */
+function hasRate(ch) {
+	return ch.some(function(c) { return (c.rx && c.rx.rate) || (c.tx && c.tx.rate); });
 }
 
 function decTx(w) {
@@ -59,7 +67,7 @@ function decRx(w) {
 
 function bitLoading(w, dir) {
 	var first = (dir === 'tx') ? 15 : 18, out = [];
-	if (!w || !w[0] || w.length < first + 64) return null;
+	if (!w || !w[0] || w.length < first + 64 || !w[(dir === 'tx') ? 12 : 15]) return null;
 	for (var j = 0; j < 64; j++)
 		for (var k = 0; k < 8; k++)
 			out.push((w[first + j] >>> (4 * k)) & 0xf);
@@ -123,7 +131,18 @@ function linkQuality() {
 						mhz: chans.first ? chans.first + ch * 100 : 0 });
 				return node;
 			});
-			return { local: local, chans: chans, nodes: nodes, ephy: ephy, raw: raw };
+			/* a link without a MoCA 2.5 profile runs on one MoCA 2.0 channel */
+			var single = nodes.filter(function(n) { return !hasRate(n.ch); });
+			return run([].concat.apply([], single.map(function(n) {
+				return [ profCmd('rx', n.id, 0, 0, M20), profCmd('tx', n.id, 0, 0, M20) ];
+			}))).then(function(p) {
+				single.forEach(function(n, i) {
+					var one = [ { rx: decRx(p[2 * i]), tx: decTx(p[2 * i + 1]), mhz: chans.first || chans.beacon } ];
+					if (hasRate(one))
+						n.ch = one;
+				});
+				return { local: local, chans: chans, nodes: nodes, ephy: ephy, raw: raw };
+			});
 		});
 	});
 }
@@ -133,7 +152,10 @@ function linkBitLoading(node, dir, nch) {
 	var cmds = [];
 	for (var ch = 0; ch < nch; ch++) cmds.push(profCmd(dir, node, ch, 1));
 	return run(cmds).then(function(w) {
-		return w.map(function(words) { return bitLoading(words, dir); });
+		var out = w.map(function(words) { return bitLoading(words, dir); });
+		if (out.some(Boolean))
+			return out;
+		return run([ profCmd(dir, node, 0, 1, M20) ]).then(function(o) { return [ bitLoading(o[0], dir) ]; });
 	});
 }
 

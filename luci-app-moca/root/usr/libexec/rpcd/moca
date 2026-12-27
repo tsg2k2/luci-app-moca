@@ -10,7 +10,7 @@
 #   list                        -> { "adapters": [ {id,name,host,vendor,username,enabled} ] }
 #   request {id,path,body?}     -> { "code":<http>, "data":<parsed array|null>, "raw":<text> }
 #   discover                    -> { "found": [ {ip,mac,chip,name,sw,via} ] }
-#   adopt {mac,ip,name?,vendor?,username?,password?,reserve?}
+#   adopt {mac,ip,name?,vendor?,username?,password?,reserve?,guid?}
 #                               -> { "id":<section>, "reserved":<0|1> }
 #
 # 'path' is the /ms suffix, e.g. "0/0x1003/GET" or "1/0xb00".
@@ -25,9 +25,20 @@ SWEEP_DEFAULT="192.168.144.0/24 192.168.254.254 192.168.188.251 192.168.188.252 
 DEEP_DEFAULT="192.168 10.0 10.1 172.16"
 MPS_OUT=/tmp/moca-mps.json
 
-# MaxLinear / Entropic MoCA OUI hints (discovery is confirmed by an /ms probe,
-# not by OUI; these only rank candidates first).
-MOCA_OUIS="04:b6:be 00:23:e9 e8:9f:80 5c:35:3b 28:6d:cd b0:e7:de"
+# rpcd kills a call that runs longer than its timeout (30 s) outright, so
+# nothing below may rely on its own clean-up.  Locks are flock(1) on an open
+# descriptor, which goes with the process, and whoever takes a lock next undoes
+# what a killed holder left: the *_LEFT files say what that is.
+MOCA_CMD_LOCK=/var/lock/moca_cmd	# the driver's one moca_cmd reply buffer
+MOCA_CMD_LEFT=/var/run/moca_spectrum	# the chip is in the spectrum capture mode
+REACH_LOCK=/var/lock/moca_reach		# the pinned route to one adapter
+REACH_LEFT=/var/run/moca_reach		# "<ip> <source or -> <bridge>" of that pin
+
+uptime_s() {
+	local up
+	read -r up _ < /proc/uptime
+	echo "${up%%.*}"
+}
 
 cfg_timeout() {
 	local t
@@ -113,10 +124,16 @@ cred_vendor() {
 	esac
 }
 
+# 1 when this router's DHCP server gave <ip> to <mac>, else 0.
+has_lease() {
+	awk -v ip="$1" -v mac="$2" 'tolower($2) == tolower(mac) && $3 == ip { f = 1 } END { print f + 0 }' \
+		/tmp/dhcp.leases 2>/dev/null || echo 0
+}
+
 # Probe one IP for the MaxLinear /ms API.  Emits a JSON object into the open
-# array on success (MoCA adapter), nothing otherwise.  $1=ip $2=mac $3=via
+# array on success (MoCA adapter), nothing otherwise.  $1=ip $2=mac $3=via $4=guid
 probe_ms() {
-	local ip="$1" mac="$2" via="$3" tmo cred hdr chip name sw r code first
+	local ip="$1" mac="$2" via="$3" guid="$4" tmo cred hdr chip name sw r code first
 	tmo="$(cfg_timeout)"
 	# Fast reachability gate: one short request.  If nothing answers HTTP here
 	# (code 000), bail immediately instead of spending a full timeout on every
@@ -143,6 +160,8 @@ probe_ms() {
 				json_add_string cred "${cred%%:*}"
 				json_add_string vendor "$(cred_vendor "$cred")"
 				json_add_string via "$via"
+				[ -n "$guid" ] && json_add_string guid "$guid"
+				json_add_boolean lease "$(has_lease "$ip" "$mac")"
 				json_close_object
 				return 0 ;;
 		esac
@@ -235,7 +254,7 @@ method_discover() {
 # asked, add a static DHCP reservation (keyed on its MAC) so it always gets the
 # same IP -> true plug-and-play (after the adapter is flipped to DHCP).
 method_adopt() {
-	local input mac ip name vendor username password reserve
+	local input mac ip name vendor username password reserve guid
 	read -r input
 	json_load "$input"
 	json_get_var mac mac
@@ -245,6 +264,7 @@ method_adopt() {
 	json_get_var username username
 	json_get_var password password
 	json_get_var reserve reserve
+	json_get_var guid guid
 
 	[ -n "$ip" ] || { json_init; json_add_string error "missing ip"; json_dump; return; }
 	[ -n "$name" ] || name="MoCA ${mac:-$ip}"
@@ -279,11 +299,16 @@ method_adopt() {
 	uci -q set "$CFG.$sid.username=$username"
 	[ -n "$password" ] && uci -q set "$CFG.$sid.password=$password"
 	[ -n "$mac" ] && uci -q set "$CFG.$sid.mac=$mac"
+	# only when the coax side has a MAC of its own
+	[ -n "$guid" ] && [ "$guid" != "$mac" ] && uci -q set "$CFG.$sid.guid=$guid"
 	uci -q set "$CFG.$sid.enabled=1"
 	uci -q commit "$CFG"
 
 	local reserved=0
-	if [ "$reserve" = 1 ] && [ -n "$mac" ]; then
+	if [ "$reserve" = 1 ] && [ -n "$mac" ] &&
+	   uci -q show dhcp | grep -qi "\.mac=.*$mac"; then
+		reserved=1	# the user has one for it
+	elif [ "$reserve" = 1 ] && [ -n "$mac" ]; then
 		uci -q set "dhcp.$sid=host"
 		uci -q set "dhcp.$sid.name=$sid"
 		uci -q set "dhcp.$sid.mac=$mac"
@@ -313,6 +338,33 @@ census_guids() {
 	[ -r "$nf" ] && awk '!/role=self/ { for (i = 1; i <= NF; i++) if ($i ~ /^guid=/) print tolower(substr($i, 6)) }' "$nf"
 }
 
+# One adapter is reachable at a time: the pin is per address, and adapters share
+# addresses.  Take the lock before reach_begin, drop it after reach_end.
+reach_lock() {
+	local ip src br
+
+	exec 9>>"$REACH_LOCK"
+	flock -w 15 9 || { exec 9>&-; return 1; }
+	if read -r ip src br 2>/dev/null < "$REACH_LEFT"; then
+		reach_undo "$ip" "${src#-}" "$br"
+	fi
+	return 0
+}
+
+reach_unlock() {
+	exec 9>&-
+}
+
+# reach_undo <ip> <source or empty> <bridge>
+reach_undo() {
+	ip neigh del "$1" dev "$3" 2>/dev/null
+	if [ -n "$2" ]; then
+		ip route del "$1/32" dev "$3" 2>/dev/null
+		ip addr del "$2/32" dev "$3" 2>/dev/null
+	fi
+	rm -f "$REACH_LEFT"
+}
+
 # reach_begin <ip> <mac>: make one adapter on any subnet reachable, even if others
 # share its IP.  The neighbour is pinned so the address means this MAC only.
 # REACH_SRC is what reach_end removes.
@@ -329,48 +381,78 @@ reach_begin() {
 			d=$((d + 1))
 		done
 		REACH_SRC="${ip%.*}.$d"
-		ip addr add "$REACH_SRC/32" dev "$BR" 2>/dev/null
-		ip route replace "$ip/32" dev "$BR" src "$REACH_SRC"
 		;;
 	esac
+	echo "$ip ${REACH_SRC:--} $BR" > "$REACH_LEFT"
+	if [ -n "$REACH_SRC" ]; then
+		ip addr add "$REACH_SRC/32" dev "$BR" 2>/dev/null
+		ip route replace "$ip/32" dev "$BR" src "$REACH_SRC"
+	fi
 	ip neigh replace "$ip" lladdr "$mac" dev "$BR" nud permanent
 }
 
 reach_end() {
-	local ip="$1"
-
-	ip neigh del "$ip" dev "$BR" 2>/dev/null
-	[ -n "$REACH_SRC" ] || return 0
-	ip route del "$ip/32" dev "$BR" 2>/dev/null
-	ip addr del "$REACH_SRC/32" dev "$BR" 2>/dev/null
+	reach_undo "$1" "$REACH_SRC" "$BR"
 }
 
 # reach_open <ip> <mac>: make one configured adapter reachable for a call.  An
 # address on the bridge's own subnet needs nothing; any other one is pinned to
-# its MAC (calls are serialised, the pin is per address).  Never leaves the bridge.
+# its MAC.  Never leaves the bridge.  REACH_ERR says why it failed.
 reach_open() {
 	REACH_HELD=0
+	REACH_ERR=""
 	BR="$(moca_bridge)"
 	case "$(ip route get "$1" 2>/dev/null)" in
 	*" dev $BR "*) return 0 ;;
 	esac
-	[ -n "$2" ] || return 1
-	lock /var/lock/moca_reach
-	reach_begin "$1" "$2" || { lock -u /var/lock/moca_reach; return 1; }
+	[ -n "$2" ] || { REACH_ERR="no route to $1 on $BR (another subnet needs the adapter's MAC)"; return 1; }
+	reach_lock || { REACH_ERR="another adapter is being reached, try again"; return 1; }
+	reach_begin "$1" "$2" || {
+		reach_unlock; REACH_ERR="$1 is this router's own address"; return 1; }
 	REACH_HELD=1
 }
 
 reach_close() {
 	[ "$REACH_HELD" = 1 ] || return 0
 	reach_end "$1"
-	lock -u /var/lock/moca_reach
+	reach_unlock
 	REACH_HELD=0
+}
+
+# Name the coax node behind each address.  $1 = "ip mac" lines, $2 = GUIDs;
+# prints "ip mac guid", guid "-" for a host that is no coax node.  The management
+# MAC is the GUID on most adapters.  On others it is another one of the unit's
+# block: the same first five octets, at most 15 apart, and only for a GUID that
+# no address has by itself.  Nothing else on the LAN ever sees a login attempt.
+match_nodes() {
+	awk '
+	function hex(s,  i, v) {
+		v = 0
+		for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
+		return v
+	}
+	FNR == 1 { file++ }
+	file == 1 && NF { guid[$1] = 1 }
+	file == 2 { line[++n] = $0; mac[n] = $2; if ($2 in guid) own[$2] = 1 }
+	END {
+		for (i = 1; i <= n; i++) {
+			best = "-"; bd = 16
+			if (mac[i] in guid) best = mac[i]
+			else for (g in guid) {
+				if ((g in own) || substr(g, 1, 14) != substr(mac[i], 1, 14)) continue
+				d = hex(substr(g, 16, 2)) - hex(substr(mac[i], 16, 2))
+				if (d < 0) d = -d
+				if (d < bd) { bd = d; best = g }
+			}
+			print line[i], best
+		}
+	}' "$2" "$1"
 }
 
 # The background half of `scan`.  Starts from the census: an adapter is found when
 # its GUID has an address, however many others answer on that address.
 bg_scan() {
-	local deep="$1" sweep bw nets tmp="/tmp/.moca_scan.$$" ip mac
+	local deep="$1" sweep bw nets tmp="/tmp/.moca_scan.$$" ip mac guid
 	. /lib/functions.sh
 	CREDS="$(discover_creds | awk '!seen[$0]++')"
 	config_load "$CFG"
@@ -378,6 +460,14 @@ bg_scan() {
 	config_get sweep globals sweep "$SWEEP_DEFAULT"
 	config_get bw    globals sweep_bandwidth "2M"
 	config_get nets  globals deep_subnets "$DEEP_DEFAULT"
+
+	# the addresses the inventory has, whatever their subnet
+	add_host() {
+		local h
+		config_get h "$1" host ""
+		case "$h" in ""|*[!0-9.]*) ;; *) sweep="$sweep $h" ;; esac
+	}
+	config_foreach add_host adapter
 
 	# Sender 0.0.0.0: answered from any subnet, no address needed on ours.
 	arp-scan -I "$BR" --arpspa=0.0.0.0 --retry=2 --bandwidth="$bw" --plain \
@@ -399,31 +489,40 @@ bg_scan() {
 	fi
 	tr 'A-F' 'a-f' < "$tmp" | grep -E '^[0-9.]+ ([0-9a-f]{2}:){5}[0-9a-f]{2}$' | sort -u > "$tmp.u"
 	census_guids > "$tmp.g"
-	cp "$tmp.u" "$SCAN_IPS"
+	if [ -s "$tmp.g" ]; then
+		match_nodes "$tmp.u" "$tmp.g" > "$tmp.n"
+	else
+		sed 's/$/ -/' "$tmp.u" > "$tmp.n"
+	fi
+	cp "$tmp.n" "$SCAN_IPS"
 
 	json_init
 	json_add_array found
-	while read -r ip mac; do
+	while read -r ip mac guid; do
 		# only coax nodes: anything else on the LAN never sees a login attempt
-		grep -qx "$mac" "$tmp.g" || continue
-		reach_begin "$ip" "$mac" || continue
-		probe_ms "$ip" "$mac" "scan" || {
+		[ "$guid" != "-" ] || continue
+		reach_lock || continue
+		reach_begin "$ip" "$mac" || { reach_unlock; continue; }
+		probe_ms "$ip" "$mac" "scan" "$guid" || {
 			json_add_object ""
 			json_add_string ip "$ip"
 			json_add_string mac "$mac"
+			json_add_string guid "$guid"
 			json_add_string via "arp"
+			json_add_boolean lease "$(has_lease "$ip" "$mac")"
 			json_close_object
 		}
 		reach_end "$ip"
-	done < "$tmp.u"
+		reach_unlock
+	done < "$tmp.n"
 	json_close_array
 	json_add_array shared
-	grep -Ff "$tmp.g" "$tmp.u" | awk '{print $1}' | sort | uniq -d > "$tmp.d"
+	awk '$3 != "-" { print $1 }' "$tmp.n" | sort | uniq -d > "$tmp.d"
 	while read -r ip; do json_add_string "" "$ip"; done < "$tmp.d"
 	json_close_array
 	json_add_array missing
 	while read -r mac; do
-		grep -q " $mac$" "$tmp.u" || json_add_string "" "$mac"
+		grep -q " $mac$" "$tmp.n" || json_add_string "" "$mac"
 	done < "$tmp.g"
 	json_close_array
 	json_add_string state done
@@ -528,7 +627,10 @@ method_readdress() {
 	CREDS="$(discover_creds | awk '!seen[$0]++')"
 	config_load "$CFG"
 	BR="$(moca_bridge)"
+	reach_lock || {
+		json_init; json_add_string error "another adapter is being reached, try again"; json_dump; return; }
 	reach_begin "$ip" "$mac" || {
+		reach_unlock
 		json_init; json_add_string error "address is this router's"; json_dump; return; }
 	for cred in $CREDS; do
 		hdr="$(basic_hdr "$cred")"
@@ -540,7 +642,7 @@ method_readdress() {
 		hdr=""
 	done
 	[ -n "$hdr" ] || {
-		reach_end "$ip"; json_init; json_add_string error "no working login"; json_dump; return; }
+		reach_end "$ip"; reach_unlock; json_init; json_add_string error "no working login"; json_dump; return; }
 
 	# the same csrf_token dance as the writes in method_request
 	jar="/tmp/.moca_csrf.$$"
@@ -568,6 +670,7 @@ method_readdress() {
 	fi
 	rm -f "$jar"
 	reach_end "$ip"
+	reach_unlock
 	json_dump
 }
 
@@ -581,7 +684,8 @@ method_census() {
 	config_load "$CFG"
 	inv_add() {
 		local s="$1" m h nm
-		config_get m "$s" mac ""
+		config_get m "$s" guid ""
+		[ -n "$m" ] || config_get m "$s" mac ""
 		config_get h "$s" host ""
 		config_get nm "$s" name "$s"
 		[ -n "$m" ] && inv="$inv$(echo "$m" | tr 'A-F' 'a-f') $s $h $nm$nl"
@@ -592,7 +696,7 @@ method_census() {
 	if [ -n "$d" ] && [ -r "$d/moca_nodes" ]; then
 		while read -r node role moca tx rx guid; do
 			[ -n "$node" ] || continue
-			local g="${guid#guid=}" host="" ip="" ll al="" aid="" aname=""
+			local g="$(echo "${guid#guid=}" | tr 'A-F' 'a-f')" host="" ip="" ll al="" aid="" aname=""
 			# Correlate the MoCA GUID (= the node's MAC) with a DHCP lease /
 			# neighbour entry to name the device behind each node.
 			if [ -n "$g" ] && [ "$g" != "unknown" ]; then
@@ -609,7 +713,7 @@ method_census() {
 					aid="$2"; [ -n "$ip" ] || ip="$3"
 					shift 3; aname="$*"
 				fi
-				[ -n "$ip" ] || ip="$(awk -v m="$g" 'tolower($2) == m { print $1; exit }' "$SCAN_IPS" 2>/dev/null)"
+				[ -n "$ip" ] || ip="$(awk -v m="$g" 'tolower($2) == m || $3 == m { print $1; exit }' "$SCAN_IPS" 2>/dev/null)"
 			fi
 			json_add_object ""
 			json_add_string node "${node#node}"
@@ -671,17 +775,29 @@ method_node_cmd() {
 
 # The driver keeps one reply buffer for moca_cmd: a write followed by a read
 # must not interleave with another caller's, so every use takes this lock.
-MOCA_CMD_LOCK=/var/lock/moca_cmd
+moca_cmd_lock() {
+	exec 8>>"$MOCA_CMD_LOCK"
+	flock -w 18 8 || { exec 8>&-; return 1; }
+	if [ -e "$MOCA_CMD_LEFT" ]; then
+		echo "0x101001c 0" > "$1/moca_cmd" 2>/dev/null
+		rm -f "$MOCA_CMD_LEFT"
+	fi
+	return 0
+}
+
+moca_cmd_unlock() {
+	exec 8>&-
+}
 
 moca_cmd_locked() {
 	local d="$1" cmd="$2" rc=0 out=""
-	lock "$MOCA_CMD_LOCK"
+	moca_cmd_lock "$d" || return 1
 	if echo "$cmd" > "$d/moca_cmd" 2>/dev/null; then
 		out="$(cat "$d/moca_cmd" 2>/dev/null)"
 	else
 		rc=1
 	fi
-	lock -u "$MOCA_CMD_LOCK"
+	moca_cmd_unlock
 	[ "$rc" = 0 ] && echo "$out"
 	return $rc
 }
@@ -757,9 +873,12 @@ method_stat() {
 # Spectrum sweep: the chip measures what it receives in each 100 MHz block,
 # with the given node sending a probe (node 0-15) or with no sender (node "",
 # noise floor). Each block is an ACA request, a network transaction that
-# takes about a second, so this is write access and a bounded range.
+# takes about a second, so this is write access and a bounded range.  A busy
+# network makes blocks slower: past SPECTRUM_MAX seconds the rest is reported
+# without data, so that the answer is out before the page or rpcd gives up.
+SPECTRUM_MAX=16
 method_spectrum() {
-	local input node start end d me blk last w2 out tries r st
+	local input node start end d me blk last out tries r stop
 	read -r input; json_load "$input"
 	json_get_var node node
 	json_get_var start start
@@ -781,15 +900,17 @@ method_spectrum() {
 	case "$me" in ''|*[!0-9]*) json_init; json_add_string error "no node id"; json_dump; return ;; esac
 	[ "$me" -le 15 ] || { json_init; json_add_string error "no node id"; json_dump; return; }
 	[ "$node" = "$me" ] && { json_init; json_add_string error "that is this router"; json_dump; return; }
+	moca_cmd_lock "$d" || { json_init; json_add_string error "the chip is busy, try again"; json_dump; return; }
+	stop=$(($(uptime_s) + SPECTRUM_MAX))
 	json_init
 	json_add_int node_id "$me"
 	json_add_array blocks
-	lock "$MOCA_CMD_LOCK"
+	: > "$MOCA_CMD_LEFT"
 	echo "0x101001c 1" > "$d/moca_cmd" 2>/dev/null
 	blk=$((start / 25)); last=$(((end + 24) / 25))
 	while [ $blk -lt $last ]; do
 		tries=0; out=""
-		while [ $tries -lt 3 ]; do
+		while [ $tries -lt 3 ] && [ "$(uptime_s)" -lt $stop ]; do
 			tries=$((tries + 1))
 			if [ -n "$node" ]; then
 				r="0x101001a 5 1 $(printf %x $((blk + 2))) $(printf %x "$node") $(printf %x $((1 << me)))"
@@ -809,7 +930,8 @@ method_spectrum() {
 		blk=$((blk + 4))
 	done
 	echo "0x101001c 0" > "$d/moca_cmd" 2>/dev/null
-	lock -u "$MOCA_CMD_LOCK"
+	rm -f "$MOCA_CMD_LEFT"
+	moca_cmd_unlock
 	json_close_array
 	json_dump
 }
@@ -823,13 +945,14 @@ method_list() {
 	config_load "$CFG"
 
 	add_adapter() {
-		local s="$1" name host vendor username enabled mac
+		local s="$1" name host vendor username enabled mac guid
 		config_get name     "$s" name "$s"
 		config_get host     "$s" host ""
 		config_get vendor   "$s" vendor "generic"
 		config_get username "$s" username "admin"
 		config_get enabled  "$s" enabled 1
 		config_get mac      "$s" mac ""
+		config_get guid     "$s" guid "$mac"
 		[ -n "$host" ] || return 0
 
 		json_add_object ""
@@ -839,6 +962,7 @@ method_list() {
 		json_add_string vendor "$vendor"
 		json_add_string username "$username"
 		json_add_string mac "$mac"
+		json_add_string guid "$guid"
 		json_add_boolean enabled "$enabled"
 		json_close_object
 	}
@@ -985,7 +1109,7 @@ ms_call() {
 	# Writes (PUT / action endpoints) need the csrf_token cookie echoed back in
 	# an X-CSRF-TOKEN header; reads (.../GET) don't.  Fetch it from the adapter
 	# root first (newer firmware enforces it; older firmware just ignores it).
-	reach_open "$host" "$mac" || { MS_ERR="no route to $host on $BR (another subnet needs the adapter's MAC)"; return; }
+	reach_open "$host" "$mac" || { MS_ERR="$REACH_ERR"; return; }
 
 	# An adapter that has just restarted refuses the first call (400 to a
 	# write, 401 to a read) and takes the next one, so one refusal is retried
@@ -1118,6 +1242,7 @@ case "$1" in
 		json_add_string username ""
 		json_add_string password ""
 		json_add_string reserve ""
+		json_add_string guid ""
 		json_close_object
 		json_dump
 	;;

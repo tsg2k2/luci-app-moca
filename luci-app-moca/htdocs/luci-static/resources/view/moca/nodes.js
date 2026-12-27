@@ -19,7 +19,12 @@ var callNodeReset = rpc.declare({ object: 'moca', method: 'node_reset', nobatch:
 	params: [ 'nodemask', 'seconds' ], expect: {} });
 var callNodeCmd = rpc.declare({ object: 'moca', method: 'node_cmd', nobatch: true,
 	params: [ 'cmd' ], expect: {} });
+var callStat = rpc.declare({ object: 'moca', method: 'stat', nobatch: true,
+	params: [ 'cmds' ], expect: { resp: [] } });
 var callList = rpc.declare({ object: 'moca', method: 'list', expect: { adapters: [] } });
+
+/* reads go through "stat"; everything else needs write access */
+var canWrite = L.hasViewPermission();
 
 /* ---- per-node chip command console ---------------------------------------
  *
@@ -81,7 +86,7 @@ function decFmr(w) {
 }
 function decTxProf(w) {
 	var t = phy.decTx(w);
-	if (!t) return null;
+	if (!t || !t.rate) return null;
 	return [
 		[ _('Send rate'), mc.mbit(t.rate) ],
 		[ _('Send power'), _('%d dBm (turned down %d dB)').format(t.power, t.reduction) ]
@@ -89,7 +94,7 @@ function decTxProf(w) {
 }
 function decRxProf(w) {
 	var r = phy.decRx(w);
-	if (!r) return null;
+	if (!r || !r.rate) return null;
 	return [
 		[ _('Receive rate'), mc.mbit(r.rate) ],
 		[ _('Receive power'), mc.dbm(r.power) ],
@@ -224,15 +229,22 @@ var MOCA_GROUPS = {
 	manage: _('Management'), security: _('Security'), bridge: _('Switch / bridge')
 };
 
-/* name = what it shows, t = the chip's name for the command (tooltip) */
+/*
+ * name = what it shows, t = the chip's name for the command (tooltip),
+ * w = needs write access: it changes something, or the read-only method does
+ * not know it as a safe read, alt = the request for a link without a MoCA 2.5
+ * profile
+ */
 var MOCA_CMDS = [
 	{ g: 'phy', ov: 1, name: _('Identity and frame counters'), t: 'GetNetInfo', d: decNetInfo, b: function(n) { return ['0x1010016', mwHex(n)]; } },
 	{ g: 'phy', ov: 1, name: _('Link timing'), t: 'GetPhyNode', d: decPhyNode, b: function(n) { return ['0x1010022', mwHex(n)]; } },
 	{ g: 'phy', ov: 1, name: _('Rates from this node'), t: 'GetFmrInfo (FMR)', d: decFmr, b: function(n) { return ['0x101001d', mwHex(1 << n), '0x2']; } },
 	{ g: 'phy', ov: 1, name: _('Aggregation limits'), t: 'GetDdInfo', d: decDd, b: function(n) { return ['0x101001e', mwHex(1 << n)]; } },
 	{ g: 'phy', name: _('Beacon channel'), t: 'GetPhyMisc', d: decPhyMisc, b: function() { return ['0x1010024']; } },
-	{ g: 'phy', ov: 1, name: _('Send profile, first channel'), t: 'GetPhyTxProfile', d: decTxProf, b: function(n) { return ['0x1010020', mwHex(n), '0x21', '0x0']; } },
-	{ g: 'phy', ov: 1, name: _('Receive profile, first channel'), t: 'GetPhyRxProfile', d: decRxProf, b: function(n) { return ['0x1010021', mwHex(n), '0x21', '0x0']; } },
+	{ g: 'phy', ov: 1, name: _('Send profile, first channel'), t: 'GetPhyTxProfile', d: decTxProf, b: function(n) { return ['0x1010020', mwHex(n), '0x21', '0x0']; },
+	  alt: function(n) { return ['0x1010020', mwHex(n), '0x11', '0x0']; } },
+	{ g: 'phy', ov: 1, name: _('Receive profile, first channel'), t: 'GetPhyRxProfile', d: decRxProf, b: function(n) { return ['0x1010021', mwHex(n), '0x21', '0x0']; },
+	  alt: function(n) { return ['0x1010021', mwHex(n), '0x11', '0x0']; } },
 	{ g: 'stats', ov: 1, name: _('Data packets'), t: 'GetDataStats', d: decDataStats, b: function(n) { return ['0x101000b', mwHex(n)]; } },
 	{ g: 'stats', ov: 1, name: _('Management transactions'), t: 'GetL2meStats', d: decL2me, b: function() { return ['0x1010056', '0x0']; } },
 	{ g: 'stats', name: _('Packets sent per node'), t: 'GetMacDataStats', d: decMacData, b: function() { return ['0x101007e', '0x0']; } },
@@ -243,28 +255,28 @@ var MOCA_CMDS = [
 	{ g: 'stats', name: _('Coax CRC failures'), t: 'GetEcbStats', d: decEcb, b: function() { return ['0x1010093', '0x0']; } },
 	{ g: 'stats', name: _('Ethernet side frames'), t: 'GetEphyStats', d: decEphy, b: function() { return ['0x1010013', '0x0']; } },
 	{ g: 'power', ov: 1, name: _('Beacon power'), t: 'GetBeaconPower', d: decBeacon, b: function() { return ['0x1010009']; } },
-	{ g: 'power', name: _('Set beacon power'), t: 'SetBeaconPower', danger: 1,
+	{ g: 'power', name: _('Set beacon power'), w: 1, t: 'SetBeaconPower', danger: 1,
 	  i: [ { k: 'p', l: _('Power level'), def: '10' }, { k: 'q', l: _('Backoff'), def: '0' } ],
 	  b: function(n, v) { return ['0x1010008', mwHex(+v.p), mwHex(+v.q)]; } },
 	{ g: 'power', name: _('Power-saving capabilities'), t: 'GetPmCaps', d: decWord0, b: function() { return ['0x1010032']; } },
 	{ g: 'power', name: _('Power-saving state'), t: 'QueryPmState', d: decWord0, b: function(n) { return ['0x1010033', mwHex(n)]; } },
 	{ g: 'power', name: _('Push-button pairing state'), t: 'GetMpsState', d: decMps, b: function() { return ['0x1010092']; } },
-	{ g: 'power', name: _('Sleep'), t: 'Sleep', danger: 1, i: [ { k: 'd', l: _('State (1-3)'), def: '1' } ],
+	{ g: 'power', name: _('Sleep'), w: 1, t: 'Sleep', danger: 1, i: [ { k: 'd', l: _('State (1-3)'), def: '1' } ],
 	  b: function(n, v) { return ['0x1010030', mwHex(+v.d)]; } },
-	{ g: 'power', name: _('Wake'), t: 'Wake', b: function() { return ['0x1010031', '0x0']; } },
+	{ g: 'power', name: _('Wake'), w: 1, t: 'Wake', b: function() { return ['0x1010031', '0x0']; } },
 	{ g: 'manage', ov: 1, name: _('Chip health'), t: 'GetSocStatus', d: decSoc, b: function() { return ['0x1010001']; } },
-	{ g: 'manage', name: _('Reset node'), t: 'IssueMocaReset', danger: 1, special: 'reset', i: [ { k: 's', l: _('Delay (seconds)'), def: '0' } ] },
-	{ g: 'manage', name: _('Hand the coordinator role over'), t: 'RequestHandoff', danger: 1, b: function(n) { return ['0x1010019', mwHex(n), '0x0']; } },
-	{ g: 'manage', name: _('Request NMS'), t: 'RequestNms', danger: 1, b: function(n) { return ['0x101001b', mwHex(n)]; } },
+	{ g: 'manage', name: _('Reset node'), w: 1, t: 'IssueMocaReset', danger: 1, special: 'reset', i: [ { k: 's', l: _('Delay (seconds)'), def: '0' } ] },
+	{ g: 'manage', name: _('Hand the coordinator role over'), w: 1, t: 'RequestHandoff', danger: 1, b: function(n) { return ['0x1010019', mwHex(n), '0x0']; } },
+	{ g: 'manage', name: _('Request NMS'), w: 1, t: 'RequestNms', danger: 1, b: function(n) { return ['0x101001b', mwHex(n)]; } },
 	{ g: 'security', name: _('Encryption counters'), t: 'GetSecStats', d: decSec, b: function() { return ['0x1010052', '0x0']; } },
-	{ g: 'security', name: _('Energy detect'), t: 'GetEndetStatus', b: function() { return ['0x1010059']; } },
-	{ g: 'bridge', name: _('Switch table'), t: 'GetSwitchTable', b: function(n) { return ['0x1010071', mwHex(n), '0x0']; } },
+	{ g: 'security', name: _('Energy detect'), w: 1, t: 'GetEndetStatus', b: function() { return ['0x1010059']; } },
+	{ g: 'bridge', name: _('Switch table'), w: 1, t: 'GetSwitchTable', b: function(n) { return ['0x1010071', mwHex(n), '0x0']; } },
 	{ g: 'bridge', name: _('Switch counters'), t: 'GetSwitchStats', b: function() { return ['0x1010072', '0x0']; } },
-	{ g: 'bridge', name: _('Switch settings'), t: 'GetSwitchConfig', b: function(n) { return ['0x1010073', mwHex(n)]; } },
+	{ g: 'bridge', name: _('Switch settings'), w: 1, t: 'GetSwitchConfig', b: function(n) { return ['0x1010073', mwHex(n)]; } },
 	{ g: 'bridge', name: _('Bridge counters'), t: 'GetBridgeStats', b: function() { return ['0x1010011', '0x0']; } },
-	{ g: 'bridge', name: _('Bridge table'), t: 'GetBridgeTable', b: function(n) { return ['0x1010012', mwHex(n), '0x0']; } },
+	{ g: 'bridge', name: _('Bridge table'), w: 1, t: 'GetBridgeTable', b: function(n) { return ['0x1010012', mwHex(n), '0x0']; } },
 	{ g: 'bridge', name: _('Multicast filter mode'), t: 'GetMcastFilterMode', d: decWord0, b: function() { return ['0x1010027']; } },
-	{ g: 'bridge', name: _('Prioritised flows'), t: 'ListFlows', b: function() { return ['0x1010043', '0x0', '0x0', '0x0', '0x0']; } }
+	{ g: 'bridge', name: _('Prioritised flows'), w: 1, t: 'ListFlows', b: function() { return ['0x1010043', '0x0', '0x0', '0x0', '0x0']; } }
 ];
 
 /* the chip's own name for the command and its number, for the tooltip */
@@ -285,10 +297,15 @@ function mocaRun(c, node, vals) {
 		return callNodeReset('0x' + (1 << node).toString(16), (vals && vals.s) || '0').then(function(r) {
 			return (r && r.ok) ? { text: _('reset issued') } : { err: (r && r.error) || '?' };
 		});
-	return callNodeCmd(c.b(node, vals || {}).join(' ')).then(function(r) {
+	var req = c.b(node, vals || {}).join(' ');
+	return (c.w ? callNodeCmd(req) : callStat(req).then(function(r) {
+		return (r && r[0]) ? { resp: r[0] } : { error: _('no answer from the chip') };
+	})).then(function(r) {
 		var p = mocaParse(r);
 		if (p.err) return { err: p.err };
 		var rows = c.d ? c.d(p.words) : (p.words.length === 1 ? decWord0(p.words) : null);
+		if (!rows && c.alt)
+			return mocaRun(Object.assign({}, c, { b: c.alt, alt: null }), node, vals);
 		return { rows: rows, words: p.words, bytes: p.bytes };
 	});
 }
@@ -466,8 +483,13 @@ function mocaNodeDialog(node, guid, who) {
 		refetch, ovTbl ]));
 
 	var byg = {};
-	MOCA_CMDS.forEach(function(c) { (byg[c.g] = byg[c.g] || []).push(c); });
+	MOCA_CMDS.forEach(function(c) {
+		if (canWrite || !c.w)
+			(byg[c.g] = byg[c.g] || []).push(c);
+	});
 	Object.keys(MOCA_GROUPS).forEach(function(g) {
+		if (!byg[g])
+			return;
 		addTab(g, MOCA_GROUPS[g]);
 		var tbl = E('table', { 'class': 'table' });
 		(byg[g] || []).forEach(function(c) {
@@ -524,6 +546,7 @@ function mocaNodeDialog(node, guid, who) {
 			  'at those frequencies.')),
 		bitsRx, bitsTx, bitsOut ]));
 
+	if (canWrite) {
 	addTab('spec', _('Spectrum'));
 	var specOut = E('div');
 	var specFrom = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'style': 'width:6em', 'value': '1100', 'min': '400', 'max': '1750' });
@@ -580,6 +603,7 @@ function mocaNodeDialog(node, guid, who) {
 			  '(the node id is usually the first word). The reply is shown as 32-bit words, each ' +
 			  'line led by the number of its first word.')),
 		rin, ' ', rbtn, rout ]));
+	}
 
 	var closeBtn = E('button', { 'class': 'cbi-button' }, _('Close'));
 	closeBtn.addEventListener('click', ui.hideModal);
@@ -611,7 +635,7 @@ return view.extend({
 	render: function(data) {
 		var adapters = data[1] || [];
 		var byMac = {};
-		adapters.forEach(function(a) { if (a.mac) byMac[a.mac.toLowerCase()] = a; });
+		adapters.forEach(function(a) { if (a.guid || a.mac) byMac[(a.guid || a.mac).toLowerCase()] = a; });
 
 		var body = E('div');
 
@@ -637,7 +661,8 @@ return view.extend({
 				body.innerHTML = '';
 				if (!nodes.length) {
 					body.appendChild(E('p', { 'class': 'cbi-value-description' },
-						_('No local MoCA chip reported (is this the CR1000A?).')));
+						(c && c.active) ? _('Not on a coax network: the MoCA port is down, or the chip is still joining.')
+							: _('No local MoCA chip reported (is this the CR1000A?).')));
 					return;
 				}
 				var tbl = E('table', { 'class': 'table' }, [
@@ -720,12 +745,12 @@ return view.extend({
 			Promise.all([ callCensus(), readLocal() ]).then(function(res) {
 				var c = res[0], who = whoIs(c, res[1]);
 				var ns = (c && c.nodes || []).map(function(n) { return parseInt(n.node, 10); });
-				return Promise.all(ns.map(function(n) {
-					return callNodeCmd('0x101001d 0x' + (1 << n).toString(16) + ' 0x2').then(function(r) {
-						var p = mocaParse(r);
-						return { node: n, rates: p.words ? mc.fmrRates(p.words) : [] };
+				return phy.run(ns.map(function(n) {
+					return '0x101001d 0x' + (1 << n).toString(16) + ' 0x2';
+				})).then(function(w) {
+					var rows = ns.map(function(n, i) {
+						return { node: n, rates: w[i] ? mc.fmrRates(w[i]) : [] };
 					});
-				})).then(function(rows) {
 					function name(n) { return _('node %s').format(mc.nodeTitle(n, who)); }
 					var hdr = [ E('th', { 'class': 'th' }, _('From \\ to')) ];
 					ns.forEach(function(n) { hdr.push(E('th', { 'class': 'th' }, name(n))); });
@@ -766,7 +791,7 @@ return view.extend({
 				E('p', { 'class': 'cbi-value-description' },
 					_('Row = sending node, column = receiving node, as each node reports it.')),
 				matrixBtn, matrixBody,
-				E('details', { 'style': 'margin-top:1.5em' }, [
+				!canWrite ? '' : E('details', { 'style': 'margin-top:1.5em' }, [
 					E('summary', { 'style': 'cursor:pointer' }, _('Raw chip command (expert)')),
 					E('p', { 'class': 'cbi-value-description' },
 						_('Send a command number followed by its hex words to the router\'s MoCA chip as typed, ' +

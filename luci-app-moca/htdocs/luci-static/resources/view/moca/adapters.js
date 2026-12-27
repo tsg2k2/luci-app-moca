@@ -25,7 +25,7 @@ var callScanStatus = rpc.declare({ object: 'moca', method: 'scan_status', expect
 var callReaddress = rpc.declare({ object: 'moca', method: 'readdress', nobatch: true,
 	params: [ 'ip', 'mac', 'newip', 'netmask', 'gateway', 'dhcp' ], expect: {} });
 var callAdopt = rpc.declare({ object: 'moca', method: 'adopt', nobatch: true,
-	params: [ 'mac', 'ip', 'name', 'vendor', 'username', 'password', 'reserve' ], expect: {} });
+	params: [ 'mac', 'ip', 'name', 'vendor', 'username', 'password', 'reserve', 'guid' ], expect: {} });
 
 var VENDORS = {
 	frontier: { label: 'Frontier (FC252/FCA251)', user: 'admin', pass: 'cambridge', ip: '192.168.188.251' },
@@ -289,10 +289,6 @@ function renderNetwork(id, target) {
 	});
 }
 
-function readCfgRaw(id, bank, pid) {
-	return ms(id, bank + '/' + pid + '/GET').then(function(r) { return r.data || []; });
-}
-
 /*
  * The adapter's settings, one row each.  type:
  *   int     a number, with unit / min / max
@@ -446,6 +442,12 @@ function renderConfig(id, target) {
 		  'a new address is taken when the adapter restarts (Actions). Passwords are never read ' +
 		  'back: type one to change it. Hover over a name for the adapter\'s own term.')));
 
+	/* all of it in one call: these adapters drop requests that arrive together */
+	var reads = [];
+	function want(bank, pid, done) { reads.push({ path: bank + '/' + pid + '/GET', done: done }); }
+	var failed = E('div');
+	target.appendChild(failed);
+
 	CFG_GROUPS.forEach(function(grp) {
 		target.appendChild(E('h4', {}, grp.title));
 		var tbl = E('table', { 'class': 'table' });
@@ -458,11 +460,11 @@ function renderConfig(id, target) {
 			var note = E('div', { 'class': 'cbi-value-description' }, p.help || '');
 
 			if (!p.secret)
-				readCfgRaw(id, p.bank, p.pid).then(function(d) {
+				want(p.bank, p.pid, function(d) {
 					if (d.length) c.show(parseInt(d[0], 16) >>> 0);
 				});
 			if (p.hw)
-				readCfgRaw(id, p.bank, p.hw).then(function(d) {
+				want(p.bank, p.hw, function(d) {
 					if (!d.length) return;
 					note.textContent = (p.help ? p.help + ' ' : '') +
 						_('Bands this adapter is built to scan: %s.').format(mc.bandText(hwBands(parseInt(d[0], 16) >>> 0)));
@@ -491,6 +493,15 @@ function renderConfig(id, target) {
 			]));
 		});
 	});
+
+	mget(id, reads.map(function(q) { return q.path; })).then(function(r) {
+		var bad = r.filter(function(x) { return x.error; });
+		r.forEach(function(x, i) {
+			if (!x.error) reads[i].done(x.data || []);
+		});
+		if (bad.length)
+			errBox(failed, _('%d of %d settings could not be read: %s').format(bad.length, r.length, bad[0].error));
+	}).catch(function(e) { errBox(failed, e.message || String(e)); });
 }
 
 function renderActions(id, target) {
@@ -583,7 +594,11 @@ return view.extend({
 		o.description = _('Override only if this adapter\'s web password differs from ' +
 			'the manufacturer default (Frontier=cambridge, GoCoax=gocoaxx, Verizon=admin).');
 		o.modalonly = true;
-		o = s.option(form.Value, 'mac', _('MoCA GUID / MAC'));
+		o = s.option(form.Value, 'mac', _('MAC address'));
+		o.placeholder = 'aa:bb:cc:dd:ee:ff';
+		o.modalonly = true;
+		o = s.option(form.Value, 'guid', _('Coax GUID'));
+		o.description = _('Only when it is not the MAC above.');
 		o.placeholder = 'aa:bb:cc:dd:ee:ff';
 		o.modalonly = true;
 		o = s.option(form.Flag, 'enabled', _('Enabled'));
@@ -636,12 +651,16 @@ return view.extend({
 					var vlabel = (VENDORS[vendor] || {}).label || vendor;
 					var adopt = E('button', { 'class': 'cbi-button cbi-button-add' }, _('Adopt'));
 					var mv = E('button', { 'class': 'cbi-button' }, _('Change address'));
+					/* a reservation means something only for an address our DHCP server gave out */
+					var keep = E('input', { 'type': 'checkbox', 'class': 'cbi-input-checkbox',
+						'style': 'margin:0', 'checked': a.lease ? '' : null });
+					function reserve() { return (a.lease && keep.checked) ? '1' : '0'; }
 					adopt.addEventListener('click', function() {
 						adopt.disabled = true;
 						/* carry the discovered vendor + username through; the password
 						 * comes from the vendor default (blank here). */
 						callAdopt(a.mac || '', a.ip, vlabel + ' (' + a.ip + ')',
-							vendor, a.cred || 'admin', '', '1').then(function() {
+							vendor, a.cred || 'admin', '', reserve(), a.guid || '').then(function() {
 							ui.addNotification(null, E('p', {},
 								_('Adopted %s as %s — reloading.').format(a.ip, vlabel)));
 							window.setTimeout(function() { location.reload(); }, 800);
@@ -653,7 +672,7 @@ return view.extend({
 					withPw.addEventListener('click', function() {
 						var pw = window.prompt(_('Web password of the adapter at %s (user admin). Many units print it on the label.').format(a.ip));
 						if (!pw) return;
-						callAdopt(a.mac || '', a.ip, 'MoCA ' + (a.mac || a.ip), 'generic', 'admin', pw, '1').then(function() {
+						callAdopt(a.mac || '', a.ip, 'MoCA ' + (a.mac || a.ip), 'generic', 'admin', pw, reserve(), a.guid || '').then(function() {
 							window.setTimeout(function() { location.reload(); }, 800);
 						});
 					});
@@ -663,7 +682,9 @@ return view.extend({
 						E('td', { 'class': 'td' }, a.chip ? chipName(a.chip) : '–'),
 						E('td', { 'class': 'td' }, a.chip ? vlabel : _('login not known')),
 						E('td', { 'class': 'td' }, VIA[a.via] || a.via),
-						E('td', { 'class': 'td' }, a.chip ? [ adopt, ' ', mv ] : withPw)
+						E('td', { 'class': 'td' }, (a.chip ? [ adopt, ' ', mv ] : [ withPw ]).concat(a.lease ? [
+							E('div', { 'style': 'display:flex;align-items:center;gap:.4em' },
+								[ keep, _('Reserve this address in DHCP') ]) ] : []))
 					]));
 				});
 				discResult.appendChild(tbl);
@@ -700,7 +721,8 @@ return view.extend({
 				E('p', { 'class': 'cbi-value-description' },
 					_('Starts from the nodes on the coax and looks for each one by MAC, on any ' +
 					  'subnet, even when several share an address. Adopt adds one to the ' +
-					  'inventory with a DHCP reservation.')),
+					  'inventory; an address from this router\'s DHCP server can be reserved for it ' +
+					  'at the same time.')),
 				discBtn, ' ', deepBtn, ' ', discResult
 			])
 		]);

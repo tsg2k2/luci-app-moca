@@ -152,6 +152,7 @@ function overviewRows(d, q) {
 	rows.push([ _('Chip'), CHIP[d.moca_chip_type] || d.moca_chip_type, d.moca_chip_type ]);
 	rows.push([ _('Chip firmware'), d.moca_fw_version ]);
 	rows.push([ _('Chip health'), d.moca_soc_health === 'ok' ? _('OK')
+		: d.moca_soc_health === 'off' ? _('Off: the MoCA port is down, so the router is not on the coax')
 		: String(d.moca_soc_health || '–').replace(/^fault \((\d+) fails\)$/, function(m, n) {
 			return _('Fault (%d failed checks)').format(n);
 		}), _('SoC health') ]);
@@ -177,7 +178,7 @@ return view.extend({
 	},
 
 	render: function(data) {
-		var open = {}, rawOpen = false;
+		var open = {}, rawOpen = false, off = false;
 		var container = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('MoCA 2.5 Status')),
 			E('div', { 'id': 'moca-privacy' }),
@@ -215,6 +216,7 @@ return view.extend({
 		}
 
 		function updateOverview(d, q) {
+			off = (d.moca_soc_health === 'off');
 			updatePrivacy(d);
 			var ov = container.querySelector('#moca-overview');
 			ov.innerHTML = '';
@@ -230,6 +232,10 @@ return view.extend({
 		function updateQuality(q) {
 			var el = container.querySelector('#moca-quality');
 			el.innerHTML = '';
+			if (off) {
+				el.appendChild(E('em', {}, _('The MoCA port is down.')));
+				return;
+			}
 			if (!q || !q.local) {
 				el.appendChild(E('em', {}, _('No link data (MoCA down or the chip is not answering).')));
 				return;
