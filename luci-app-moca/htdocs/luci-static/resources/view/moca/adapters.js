@@ -648,7 +648,7 @@ return view.extend({
 				ui.addNotification(null, E('p', {}, [ e.message || String(e) ]), 'warning');
 			});
 		}
-		var lastScan = null;
+		var lastScan = null, lastDeep = false;
 		/* the inventory's entry for a scanned adapter, if it has one */
 		function known(a, shared) {
 			var mac = String(a.mac || '').toLowerCase(), guid = String(a.guid || '').toLowerCase();
@@ -717,13 +717,21 @@ return view.extend({
 				discResult.appendChild(E('p', { 'class': 'cbi-value-description' }, _('No adapters answered.')));
 			}
 			if (missing.length) {
-				discResult.appendChild(E('p', {}, _('On the coax, no address found: %s').format(missing.join(', '))));
+				/* a router's coax port has no address of its own; nor has an adapter
+				 * the scan's subnets do not cover, which the deep scan may find */
+				discResult.appendChild(E('p', {}, [
+					_('Also on the coax, with no web page found: %s.').format(missing.join(', ')), ' ',
+					E('span', { 'style': mc.DIM }, [ lastDeep
+						? _('These are usually routers, which are managed on their own pages.')
+						: _('These are usually routers, which are managed on their own pages. If one is an adapter, try the deep scan.') ])
+				]));
 			}
 		}
 		function scan(deep) {
 			discBtn.disabled = deepBtn.disabled = true;
 			discResult.innerHTML = '';
 			discResult.appendChild(mc.inset(E('em', {}, _('Scanning…'))));
+			lastDeep = (deep === '1');
 			return callScan(deep).then(function(r) {
 				if (r.error)
 					throw new Error(r.error);
