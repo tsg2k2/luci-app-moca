@@ -84,7 +84,7 @@ function channelTable(n) {
 			cell(c.tx ? _('%d dBm (turned down %d dB)').format(c.tx.power, c.tx.reduction) : '–')
 		]));
 	});
-	return E('table', { 'class': 'table' }, rows);
+	return mc.phoneTable(E('table', { 'class': 'table' }, rows));
 }
 
 function known(v) { return v != null && v !== '' && v !== '–'; }
@@ -285,7 +285,7 @@ return view.extend({
 						E('td', { 'class': 'td', 'colspan': 9 }, channelTable(n))
 					]));
 			});
-			el.appendChild(tbl);
+			el.appendChild(mc.phoneTable(tbl));
 		}
 
 		updateOverview(data[0], data[1]);

@@ -259,6 +259,23 @@ function kvTable(rows, labelWidth) {
 	}));
 }
 
+/*
+ * Copy the column headings into the rows. On a phone the themes hide the heading
+ * row, break each row into two columns and print a cell's data-title above it.
+ */
+function phoneTable(tbl) {
+	var head = Array.prototype.map.call(tbl.rows[0].cells, function(c) { return c.textContent; });
+	Array.prototype.slice.call(tbl.rows, 1).forEach(function(row) {
+		Array.prototype.forEach.call(row.cells, function(c, i) {
+			if (c.colSpan > 1)
+				c.style.flexBasis = '100%';
+			else if (head[i])
+				c.setAttribute('data-title', head[i]);
+		});
+	});
+	return tbl;
+}
+
 /* "label: value" lines for a table cell */
 function kvLines(rows) {
 	return E('div', {}, rows.map(function(r) {
@@ -555,6 +572,7 @@ return baseclass.extend({
 	text: text,
 	kvTable: kvTable,
 	kvLines: kvLines,
+	phoneTable: phoneTable,
 	wordsText: wordsText,
 	rawBlock: rawBlock,
 

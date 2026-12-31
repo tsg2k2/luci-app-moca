@@ -716,7 +716,7 @@ return view.extend({
 						E('td', { 'class': 'td' }, cell)
 					]));
 				});
-				body.appendChild(tbl);
+				body.appendChild(mc.phoneTable(tbl));
 			}).catch(function(e) {
 				body.innerHTML = '';
 				body.appendChild(E('p', { 'class': 'alert-message warning' },
@@ -764,7 +764,7 @@ return view.extend({
 						tbl.appendChild(E('tr', { 'class': 'tr' }, cells));
 					});
 					matrixBody.innerHTML = '';
-					matrixBody.appendChild(tbl);
+					matrixBody.appendChild(mc.phoneTable(tbl));
 				});
 			}).catch(function(e) {
 				matrixBody.innerHTML = '';

@@ -282,7 +282,7 @@ function renderNetwork(id, target) {
 				_('The coax as this adapter (node %d) sees it: what it receives from each node and what it ' +
 				  'sends to it. Power and signal to noise are per channel, worst to best; bad frames are ' +
 				  'shown with their share of the frames received.').format(self)));
-			target.appendChild(tbl);
+			target.appendChild(mc.phoneTable(tbl));
 		});
 	}).catch(function(e) {
 		errBox(target, _('Network read failed: ') + (e.message || e));
@@ -687,7 +687,7 @@ return view.extend({
 								[ keep, _('Reserve this address in DHCP') ]) ] : []))
 					]));
 				});
-				discResult.appendChild(tbl);
+				discResult.appendChild(mc.phoneTable(tbl));
 			}
 			else {
 				discResult.appendChild(E('p', { 'class': 'cbi-value-description' }, _('No adapters answered.')));
