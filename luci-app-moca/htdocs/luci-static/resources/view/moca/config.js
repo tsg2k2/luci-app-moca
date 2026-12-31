@@ -186,12 +186,13 @@ return view.extend({
 		o = s.taboption('tuning', form.ListValue, 'tpc_mode', _('Transmit power control'),
 			_('On: a sender is turned down, by up to 30 dB, until the target rate is ' +
 			  'just met. On a short coax that leaves the receiver no headroom and ' +
-			  'frames are lost, unless the safety margin is raised. A link runs at full ' +
-			  'power when either end has it off. (Chip term: TPC mode.)'));
-		o.value('', _('Built-in (off)'));
+			  'frames are lost, unless the safety margin is raised. Mode 2 has neither ' +
+			  'problem. Do not turn it off: with this router as the coordinator, an ' +
+			  'adapter that uses power control then cannot join. (Chip term: TPC mode.)'));
+		o.value('', _('Built-in (mode 2)'));
 		o.value('0', _('Off'));
 		o.value('1', _('On'));
-		o.value('2', _('Mode 2 (chip-specific, not documented)'));
+		o.value('2', _('Mode 2'));
 		o.value('3', _('Mode 3 (chip-specific, not documented)'));
 
 		o = s.taboption('tuning', mc.UnitValue, 'tpc_rate_nper', _('Power control target, normal packets'),
