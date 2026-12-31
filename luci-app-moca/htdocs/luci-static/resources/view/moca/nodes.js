@@ -506,7 +506,7 @@ function mocaNodeDialog(node, guid, who) {
 			var out = E('div', { 'style': 'margin-top:.2em' });
 			var btn = E('button', { 'class': 'cbi-button ' +
 				(c.danger ? 'cbi-button-negative' : 'cbi-button-action'),
-				'style': 'min-width:11em', 'title': cmdTerm(c) }, c.name);
+				'style': 'width:14em;max-width:100%;height:auto;white-space:normal', 'title': cmdTerm(c) }, c.name);
 			btn.addEventListener('click', function() {
 				var vals = {};
 				Object.keys(inputs).forEach(function(k) { vals[k] = inputs[k].value; });
@@ -514,7 +514,7 @@ function mocaNodeDialog(node, guid, who) {
 				mocaRun(c, node, vals).then(function(res) { setResult(out, resultNode(res)); });
 			});
 			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td', 'style': 'white-space:nowrap;vertical-align:top' }, [ btn ]),
+				E('td', { 'class': 'td left', 'width': '28%', 'style': 'vertical-align:top' }, E('div', {}, btn)),
 				E('td', { 'class': 'td left' }, ctrls.concat([ out ]))
 			]));
 		});
