@@ -294,7 +294,8 @@ function bad(v) { return E('span', { 'style': BAD }, text(v)); }
 /* a button that shows it is working until the promise fn returns is done */
 function button(label, cls, fn, attrs) {
 	return E('button', Object.assign({
-		'class': 'btn cbi-button' + (cls ? ' cbi-button-' + cls : ''),
+		/* without a kind, Argon draws a button as pale as a disabled one */
+		'class': 'btn cbi-button cbi-button-' + (cls || 'neutral'),
 		'click': ui.createHandlerFn(null, fn)
 	}, attrs), [ label ]);
 }
