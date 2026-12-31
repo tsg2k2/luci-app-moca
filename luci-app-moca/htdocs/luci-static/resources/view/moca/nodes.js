@@ -353,7 +353,6 @@ function sendRaw(cmd, el) {
 			_('Not sent: this command reads a coax password back, and passwords are write-only here.')));
 		return;
 	}
-	el.textContent = '…';
 	return callNodeCmd(cmd).then(function(r) { setResult(el, rawReplyNode(r)); });
 }
 
@@ -465,7 +464,7 @@ function mocaNodeDialog(node, guid, who) {
 			var btn = mc.button(c.name, c.danger ? 'negative' : 'action', function() {
 				var vals = {};
 				Object.keys(inputs).forEach(function(k) { vals[k] = inputs[k].value; });
-				out.textContent = '…';
+				out.innerHTML = '';
 				return mocaRun(c, node, vals).then(function(res) { setResult(out, resultNode(res)); });
 			}, { 'style': 'width:14em;max-width:100%;height:auto;white-space:normal', 'title': cmdTerm(c) });
 			tbl.appendChild(E('tr', { 'class': 'tr' }, [
@@ -480,7 +479,6 @@ function mocaNodeDialog(node, guid, who) {
 	var bitsOut = E('div');
 	function loadBits(dir) {
 		bitsOut.innerHTML = '';
-		bitsOut.appendChild(E('em', {}, _('Reading…')));
 		return phy.linkBitLoading(node, dir, 5).then(function(chs) {
 			bitsOut.innerHTML = '';
 			var width = chart.width(bitsOut);
@@ -517,7 +515,6 @@ function mocaNodeDialog(node, guid, who) {
 			return;
 		}
 		specBtns.forEach(function(x) { x.disabled = true; });
-		specOut.appendChild(E('em', {}, _('Measuring, about one second per 100 MHz…')));
 		return phy.spectrum(src, a, b).then(function(r) {
 			specOut.innerHTML = '';
 			if (r.error) { specOut.appendChild(E('em', {}, r.error)); return; }
@@ -538,7 +535,7 @@ function mocaNodeDialog(node, guid, who) {
 			_('What this router receives across the band, 195 kHz per point. "Probe from this node" has that node ' +
 			  'send a test signal, which shows the coax response between the two; "Noise floor" measures with ' +
 			  'nobody sending, which shows interference. Each 100 MHz block is a short coax-network ' +
-			  'transaction. The absolute scale of the levels is not confirmed.')),
+			  'transaction and takes about a second. The absolute scale of the levels is not confirmed.')),
 		E('span', {}, [ _('From') + ' ', specFrom, ' ' + _('to') + ' ', specTo, ' MHz ' ]),
 		specNode, ' ', specNoise, specOut ]));
 
@@ -604,7 +601,7 @@ return view.extend({
 		function loadCoax(quiet) {
 			if (!quiet || !body.firstChild) {
 				body.innerHTML = '';
-				body.appendChild(mc.inset(E('em', {}, _('Reading coax node table…'))));
+				body.appendChild(mc.inset(E('em', { 'class': 'spinning' }, _('Reading coax node table…'))));
 			}
 			return Promise.all([ callCensus(), readLocal() ]).then(function(res) {
 				var c = res[0];
@@ -673,7 +670,7 @@ return view.extend({
 			});
 		}
 
-		var refreshBtn = mc.button(_('Refresh'), 'action', function() { return loadCoax(); });
+		var refreshBtn = mc.button(_('Refresh'), 'action', function() { return loadCoax(true); });
 
 		var cmdIn = E('input', { 'type': 'text', 'class': 'cbi-input-text',
 			'style': 'width:24em;max-width:100%', 'placeholder': '0x1010022 0x00000001' });
@@ -687,7 +684,6 @@ return view.extend({
 		var matrixBody = E('div');
 		function loadMatrix() {
 			matrixBody.innerHTML = '';
-			matrixBody.appendChild(mc.inset(E('em', {}, _('Building rate matrix…'))));
 			return Promise.all([ callCensus(), readLocal() ]).then(function(res) {
 				var c = res[0], who = whoIs(c, res[1]);
 				var ns = (c && c.nodes || []).map(function(n) { return parseInt(n.node, 10); });

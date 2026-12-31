@@ -139,7 +139,7 @@ function chipText(v) {
 
 function renderStatus(id, target) {
 	target.innerHTML = '';
-	target.appendChild(mc.inset(E('em', {}, _('Querying adapter…'))));
+	target.appendChild(mc.inset(E('em', { 'class': 'spinning' }, _('Querying adapter…'))));
 	mget(id, STATUS_REQS.map(function(q) { return q[0]; })).then(function(r) {
 		var li = r[0], soc = mc.decSoc(mc.words(r[1].data)), eph = mc.decEphy(mc.words(r[2].data)),
 		    crc = mc.decCrc(mc.words(r[3].data)), misc = r[4];
@@ -226,7 +226,7 @@ function span(a, unit) {
 }
 function renderNetwork(id, target) {
 	target.innerHTML = '';
-	target.appendChild(mc.inset(E('em', {}, _('Reading the node table from the adapter…'))));
+	target.appendChild(mc.inset(E('em', { 'class': 'spinning' }, _('Reading the node table from the adapter…'))));
 	mget(id, [ '0/0x15' ]).then(function(r) {
 		var d = r[0].data;
 		if (r[0].error || !d || d.length < 13)
@@ -730,7 +730,6 @@ return view.extend({
 		function scan(deep) {
 			discBtn.disabled = deepBtn.disabled = true;
 			discResult.innerHTML = '';
-			discResult.appendChild(mc.inset(E('em', {}, _('Scanning…'))));
 			lastDeep = (deep === '1');
 			return callScan(deep).then(function(r) {
 				if (r.error)
