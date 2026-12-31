@@ -630,7 +630,7 @@ return view.extend({
 					var cell = [];
 					var adapter = n.guid ? byMac[String(n.guid).toLowerCase()] : null;
 
-					cell.push(mc.button(_('Details'), 'action', function() { mocaNodeDialog(id, n.guid, who); }), ' ');
+					cell.push(mc.button(_('Details'), 'action', function() { mocaNodeDialog(id, n.guid, who); }));
 					if (adapter)
 						cell.push(E('a', {
 							'class': 'btn cbi-button cbi-button-action',
@@ -659,7 +659,7 @@ return view.extend({
 							: mc.num(n.tx || 0) + ' / ' + mc.mbps(n.rx || 0)),
 						E('td', { 'class': 'td', 'style': 'font-family:monospace' }, [ n.guid ]),
 						E('td', { 'class': 'td' }, devCell),
-						E('td', { 'class': 'td' }, E('div', {}, cell))
+						E('td', { 'class': 'td' }, E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.5em' }, cell))
 					]));
 				});
 				body.appendChild(mc.phoneTable(tbl));

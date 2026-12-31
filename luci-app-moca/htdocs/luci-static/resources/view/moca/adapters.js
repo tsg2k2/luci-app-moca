@@ -752,7 +752,7 @@ return view.extend({
 					  'subnet, even when several share an address. Adopt adds one to the ' +
 					  'inventory; an address from this router\'s DHCP server can be reserved for it ' +
 					  'at the same time.')),
-				mc.inset([ discBtn, ' ', deepBtn ]), discResult
+				mc.inset(E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.5em' }, [ discBtn, deepBtn ])), discResult
 			])
 		]);
 
