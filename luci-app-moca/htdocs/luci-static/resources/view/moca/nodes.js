@@ -29,8 +29,8 @@ var canWrite = L.hasViewPermission();
 /* ---- per-node chip command console ---------------------------------------
  *
  * Every command is shown decoded: a decoder turns the reply words into
- * [ label, value ] rows with units.  The words themselves stay available
- * under "Show raw words"; a reply without a decoder is only that.
+ * [ label, value ] rows with units.  A reply without a decoder is shown as
+ * its words.
  */
 function mwHex(n) { return '0x' + (n >>> 0).toString(16); }
 function mocaParse(r) {
@@ -197,7 +197,7 @@ function decSec(w) {
 function decFrag(w) {
 	return [ [ _('Fragments received'), mc.num(w[0] || 0) ], [ _('Fragments sent'), mc.num(w[1] || 0) ] ];
 }
-/* Only the two coax CRC counters are certain; the rest stays in the raw words. */
+/* Only the two coax CRC counters are certain; the rest is not shown. */
 function decEcb(w) {
 	var c = mc.decCrc(w);
 	if (!c) return null;
@@ -310,7 +310,12 @@ function mocaRun(c, node, vals) {
 	});
 }
 
-/* The decoded rows, with the reply words collapsed under them. */
+function wordsNode(w) {
+	return E('pre', { 'style': 'white-space:pre-wrap;word-break:break-all;margin:.3em 0;font-size:90%' },
+		[ mc.wordsText(w) ]);
+}
+
+/* The decoded rows, or the words of a reply that has no decoder. */
 function resultNode(res) {
 	if (res.err)
 		return E('span', { 'style': 'color:#c00' }, [ _('error: ') + res.err ]);
@@ -321,10 +326,9 @@ function resultNode(res) {
 		out.push(mc.kvLines(res.rows));
 	else if (!res.words.length)
 		out.push(E('em', {}, _('empty reply')));
-	if (res.words.length)
-		out.push(mc.rawBlock(res.words, (res.rows && res.rows.length)
-			? _('Show raw words (%d bytes)').format(res.bytes)
-			: _('Not decoded: show raw words (%d bytes)').format(res.bytes)));
+	else
+		out.push(E('div', { 'style': 'color:#888;font-size:90%' }, _('Not decoded, %d bytes:').format(res.bytes)),
+			wordsNode(res.words));
 	return E('div', {}, out);
 }
 
@@ -359,8 +363,7 @@ function rawReplyNode(r) {
 		return E('span', { 'style': 'color:#c00' }, [ _('error: ') + p.err ]);
 	return E('div', {}, [
 		E('div', { 'style': 'color:#888;font-size:90%' }, _('%d bytes').format(p.bytes)),
-		E('pre', { 'style': 'white-space:pre-wrap;word-break:break-all;margin:.3em 0;font-size:90%' },
-			[ mc.wordsText(p.words) ])
+		wordsNode(p.words)
 	]);
 }
 
@@ -479,7 +482,7 @@ function mocaNodeDialog(node, guid, who) {
 			_('This is the router\'s MoCA chip talking: its view of the link to this node, and rows ' +
 			  'marked "this router" about itself. Only "Rates from this node" and "Aggregation limits" ' +
 			  'are answered by the node. What an adapter says about itself is on the Adapters page. ' +
-			  'Hover over a name for the chip\'s own term; the reply words are under "Show raw words".')),
+			  'Hover over a name for the chip\'s own term.')),
 		refetch, ovTbl ]));
 
 	var byg = {};
@@ -589,7 +592,7 @@ function mocaNodeDialog(node, guid, who) {
 
 	addTab('raw', _('Raw command'));
 	var rin = E('input', { 'type': 'text', 'class': 'cbi-input-text',
-		'style': 'width:24em', 'placeholder': '0x1010022 ' + mwHex(node) });
+		'style': 'width:24em;max-width:100%', 'placeholder': '0x1010022 ' + mwHex(node) });
 	var rout = E('div', { 'style': 'margin-top:.4em' });
 	var rbtn = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Send'));
 	rbtn.addEventListener('click', function() {
@@ -652,7 +655,7 @@ return view.extend({
 		function loadCoax(quiet) {
 			if (!quiet || !body.firstChild) {
 				body.innerHTML = '';
-				body.appendChild(E('em', {}, _('Reading coax node table…')));
+				body.appendChild(mc.inset(E('em', {}, _('Reading coax node table…'))));
 			}
 			return Promise.all([ callCensus(), readLocal() ]).then(function(res) {
 				var c = res[0];
@@ -713,7 +716,7 @@ return view.extend({
 							: mc.num(n.tx || 0) + ' / ' + mc.mbps(n.rx || 0)),
 						E('td', { 'class': 'td', 'style': 'font-family:monospace' }, [ n.guid ]),
 						E('td', { 'class': 'td' }, devCell),
-						E('td', { 'class': 'td' }, cell)
+						E('td', { 'class': 'td' }, E('div', {}, cell))
 					]));
 				});
 				body.appendChild(mc.phoneTable(tbl));
@@ -728,7 +731,7 @@ return view.extend({
 		refreshBtn.addEventListener('click', loadCoax);
 
 		var cmdIn = E('input', { 'type': 'text', 'class': 'cbi-input-text',
-			'style': 'width:24em', 'placeholder': '0x1010022 0x00000001' });
+			'style': 'width:24em;max-width:100%', 'placeholder': '0x1010022 0x00000001' });
 		var cmdOut = E('div', { 'style': 'margin-top:.4em' });
 		var cmdBtn = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Send'));
 		cmdBtn.addEventListener('click', function() {
@@ -741,7 +744,7 @@ return view.extend({
 		var matrixBody = E('div');
 		function loadMatrix() {
 			matrixBody.innerHTML = '';
-			matrixBody.appendChild(E('em', {}, _('Building rate matrix…')));
+			matrixBody.appendChild(mc.inset(E('em', {}, _('Building rate matrix…'))));
 			Promise.all([ callCensus(), readLocal() ]).then(function(res) {
 				var c = res[0], who = whoIs(c, res[1]);
 				var ns = (c && c.nodes || []).map(function(n) { return parseInt(n.node, 10); });
@@ -786,12 +789,12 @@ return view.extend({
 					  'coax MAC address). The rate is what this router sends to the node and receives ' +
 					  'from it. Details opens the router\'s view of that link, decoded; a node that is in ' +
 					  'the adapter inventory links to its own page.')),
-				refreshBtn, body,
+				mc.inset(refreshBtn), body,
 				E('h3', {}, _('Rate between every pair of nodes (Mbit/s)')),
 				E('p', { 'class': 'cbi-value-description' },
 					_('Row = sending node, column = receiving node, as each node reports it.')),
-				matrixBtn, matrixBody,
-				!canWrite ? '' : E('details', { 'style': 'margin-top:1.5em' }, [
+				mc.inset(matrixBtn), matrixBody,
+				!canWrite ? '' : E('details', { 'style': 'margin-top:1em;padding:.5em var(--section-inset, 0)' }, [
 					E('summary', { 'style': 'cursor:pointer' }, _('Raw chip command (expert)')),
 					E('p', { 'class': 'cbi-value-description' },
 						_('Send a command number followed by its hex words to the router\'s MoCA chip as typed, ' +

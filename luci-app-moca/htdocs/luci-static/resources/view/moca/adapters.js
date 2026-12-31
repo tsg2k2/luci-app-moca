@@ -139,7 +139,7 @@ function chipText(v) {
 
 function renderStatus(id, target) {
 	target.innerHTML = '';
-	target.appendChild(E('em', {}, _('Querying adapter…')));
+	target.appendChild(mc.inset(E('em', {}, _('Querying adapter…'))));
 	mget(id, STATUS_REQS.map(function(q) { return q[0]; })).then(function(r) {
 		var li = r[0], soc = mc.decSoc(mc.words(r[1].data)), eph = mc.decEphy(mc.words(r[2].data)),
 		    crc = mc.decCrc(mc.words(r[3].data)), misc = r[4];
@@ -180,15 +180,8 @@ function renderStatus(id, target) {
 				_('%s (aggregated frames %s, single frames %s)').format(mc.num(crc.aggregate + crc.frame),
 					mc.num(crc.aggregate), mc.num(crc.frame)) ]);
 
-		var raw = [];
-		STATUS_REQS.forEach(function(q, i) {
-			raw.push(q[0] + '  (' + q[1] + ')');
-			raw.push(r[i].error ? '  ' + r[i].error
-				: ((r[i].data && r[i].data.length) ? mc.wordsText(mc.words(r[i].data)) : '  ' + _('empty answer')));
-		});
 		target.innerHTML = '';
 		target.appendChild(mc.kvTable(rows));
-		target.appendChild(mc.rawBlock(raw.join('\n')));
 	}).catch(function(e) {
 		errBox(target, _('Adapter unreachable or rejected the request: ') + (e.message || e));
 	});
@@ -233,7 +226,7 @@ function span(a, unit) {
 }
 function renderNetwork(id, target) {
 	target.innerHTML = '';
-	target.appendChild(E('em', {}, _('Reading the node table from the adapter…')));
+	target.appendChild(mc.inset(E('em', {}, _('Reading the node table from the adapter…'))));
 	mget(id, [ '0/0x15' ]).then(function(r) {
 		var d = r[0].data;
 		if (r[0].error || !d || d.length < 13)
@@ -387,7 +380,7 @@ function cfgControl(p) {
 	}
 	else {
 		c.input = E('input', { 'type': 'text', 'class': 'cbi-input-text',
-			'style': p.type === 'ascii' ? 'width:16em' : 'width:9em' });
+			'style': 'max-width:100%;width:' + (p.type === 'ascii' ? '16em' : '9em') });
 		c.node = c.input;
 		if (p.unit)
 			c.extra.push(E('span', { 'style': 'margin-left:.4em' }, p.unit));
@@ -519,33 +512,38 @@ function renderActions(id, target) {
 		});
 		return b;
 	}
-	target.appendChild(actBtn(_('Reboot adapter'), '1/0xb00', 'cbi-button-reset',
+	var btns = mc.inset([]);
+	target.appendChild(btns);
+	btns.appendChild(actBtn(_('Reboot adapter'), '1/0xb00', 'cbi-button-reset',
 		_('Reboot this MoCA adapter? The coax link will drop briefly.'),
 		_('The adapter is restarting. It is back on the coax in about a minute.'), true));
-	target.appendChild(actBtn(_('Factory restore'), '1/0xb01', 'cbi-button-negative',
+	btns.appendChild(actBtn(_('Factory restore'), '1/0xb01', 'cbi-button-negative',
 		_('Factory-restore this adapter? All its settings, its address included, go back to the defaults.'),
 		_('Factory settings restored. They take effect when the adapter restarts; it then answers on its factory address and has to be found again with a scan.'), false));
 }
 
 function deviceCard(a) {
 	var body = E('div');
-	var tabs = E('div', { 'class': 'cbi-tabmenu' });
+	var tabs = E('ul', { 'class': 'cbi-tabmenu' }), tabEls = {};
 	var panes = { status: E('div'), network: E('div'), config: E('div'), actions: E('div') };
 	var renderers = { status: renderStatus, network: renderNetwork, config: renderConfig, actions: renderActions };
 
 	function show(which) {
-		Object.keys(panes).forEach(function(k) { panes[k].style.display = (k === which) ? '' : 'none'; });
+		Object.keys(panes).forEach(function(k) {
+			panes[k].style.display = (k === which) ? '' : 'none';
+			tabEls[k].className = (k === which) ? 'cbi-tab' : 'cbi-tab-disabled';
+		});
 		renderers[which](a.id, panes[which]);
 	}
 	[ ['status', _('Status')], ['network', _('Network')],
 	  ['config', _('Config')], ['actions', _('Actions')] ].forEach(function(t) {
 		var link = E('a', { 'href': '#' }, t[1]);
 		link.addEventListener('click', function(ev) { ev.preventDefault(); show(t[0]); });
-		tabs.appendChild(E('span', { 'style': 'margin-right:1em' }, link));
+		tabs.appendChild(tabEls[t[0]] = E('li', { 'class': 'cbi-tab-disabled' }, link));
 	});
 	body.appendChild(tabs);
 	Object.keys(panes).forEach(function(k) { body.appendChild(panes[k]); });
-	var card = E('div', { 'class': 'cbi-section' }, [
+	var card = E('div', { 'class': 'cbi-section', 'style': 'margin-bottom:1rem' }, [
 		E('h3', {}, [ a.name + ' — ' + a.host + (a.enabled ? '' : ' (' + _('disabled') + ')') ]),
 		body
 	]);
@@ -699,7 +697,7 @@ return view.extend({
 		function scan(deep) {
 			discBtn.disabled = deepBtn.disabled = true;
 			discResult.innerHTML = '';
-			discResult.appendChild(E('em', {}, _('Scanning…')));
+			discResult.appendChild(mc.inset(E('em', {}, _('Scanning…'))));
 			return callScan(deep).then(function(r) {
 				if (r.error)
 					throw new Error(r.error);
@@ -723,7 +721,7 @@ return view.extend({
 					  'subnet, even when several share an address. Adopt adds one to the ' +
 					  'inventory; an address from this router\'s DHCP server can be reserved for it ' +
 					  'at the same time.')),
-				discBtn, ' ', deepBtn, ' ', discResult
+				mc.inset([ discBtn, ' ', deepBtn ]), discResult
 			])
 		]);
 

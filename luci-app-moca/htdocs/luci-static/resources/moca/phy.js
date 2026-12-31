@@ -103,15 +103,13 @@ function decChannels(misc, m25) {
 
 /*
  * Everything the link-quality table needs, for every node but this one.  Also
- * the chip's Ethernet-side counters (0x1010013: frames in, out, lost) and the
- * raw words of the three local replies, for the "raw words" block.
+ * the chip's Ethernet-side counters (0x1010013: frames in, out, lost).
  */
 function linkQuality() {
 	return run([ '0x1010015', '0x1010024', '0x101007f', '0x1010013 0' ]).then(function(r) {
 		var local = decLocal(r[0]), chans = decChannels(r[1], r[2]);
-		var raw = { local: r[0], misc: r[1], m25: r[2], ephy: r[3] };
 		var ephy = mc.decEphy(r[3]);
-		if (!local) return { local: null, chans: chans, nodes: [], ephy: ephy, raw: raw };
+		if (!local) return { local: null, chans: chans, nodes: [], ephy: ephy };
 		var nch = Math.min(Math.max(chans.count, 1), 5), ids = [], cmds = [];
 		for (var n = 0; n < 16; n++)
 			if ((local.mask >>> n) & 1 && n !== local.self) ids.push(n);
@@ -141,7 +139,7 @@ function linkQuality() {
 					if (hasRate(one))
 						n.ch = one;
 				});
-				return { local: local, chans: chans, nodes: nodes, ephy: ephy, raw: raw };
+				return { local: local, chans: chans, nodes: nodes, ephy: ephy };
 			});
 		});
 	});

@@ -6,9 +6,9 @@
 
 /*
  * What the MoCA views share: the band table, value formatting (units,
- * thousands separators, percentages, roles), a few reply decoders, the
- * collapsed "raw words" block, and the band picker used by the router's
- * Configuration page and the adapter Config tab.
+ * thousands separators, percentages, roles), a few reply decoders, and the
+ * band picker used by the router's Configuration page and the adapter Config
+ * tab.
  */
 
 /*
@@ -276,6 +276,14 @@ function phoneTable(tbl) {
 	return tbl;
 }
 
+/*
+ * Content placed straight into a section, lined up with the text around it: the
+ * Argon theme insets paragraphs and tables, and nothing else.
+ */
+function inset(content) {
+	return E('div', { 'style': 'padding:.5em var(--section-inset, 0)' }, content);
+}
+
 /* "label: value" lines for a table cell */
 function kvLines(rows) {
 	return E('div', {}, rows.map(function(r) {
@@ -289,21 +297,6 @@ function wordsText(w) {
 	for (var i = 0; i < w.length; i += 8)
 		out.push(('   ' + i).slice(-4) + ': ' + w.slice(i, i + 8).map(hex32).join(' '));
 	return out.join('\n');
-}
-
-/*
- * The raw reply, collapsed.  content = a word array or ready text; label
- * replaces the default "Show raw words".
- */
-function rawBlock(content, label, open) {
-	var body = Array.isArray(content) ? wordsText(content) : String(content == null ? '' : content);
-	if (!label)
-		label = Array.isArray(content)
-			? _('Show raw words (%d)').format(content.length) : _('Show raw words');
-	return E('details', { 'class': 'moca-raw', 'open': open ? '' : null }, [
-		E('summary', { 'style': 'cursor:pointer;color:#888;font-size:90%' }, [ label ]),
-		E('pre', { 'style': 'white-space:pre-wrap;word-break:break-all;margin:.3em 0;font-size:90%' }, [ body ])
-	]);
 }
 
 /* ---- band picker ---------------------------------------------------------- */
@@ -571,10 +564,10 @@ return baseclass.extend({
 
 	text: text,
 	kvTable: kvTable,
+	inset: inset,
 	kvLines: kvLines,
 	phoneTable: phoneTable,
 	wordsText: wordsText,
-	rawBlock: rawBlock,
 
 	BandPicker: BandPicker,
 	BandMask: BandMask,

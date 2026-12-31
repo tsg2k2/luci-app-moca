@@ -160,31 +160,18 @@ function overviewRows(d, q) {
 	return rows;
 }
 
-/* What the page was built from, unformatted. */
-function rawText(d, q) {
-	var out = ATTRS.map(function(k) { return k + ' = ' + d[k]; });
-	if (q && q.raw)
-		[ [ 'GetLocalInfo 0x1010015', q.raw.local ], [ 'GetPhyMisc 0x1010024', q.raw.misc ],
-		  [ 'GetM25PhyMisc 0x101007f', q.raw.m25 ], [ 'GetEphyStats 0x1010013', q.raw.ephy ] ].forEach(function(r) {
-			if (r[1])
-				out.push('', r[0], mc.wordsText(r[1]));
-		});
-	return out.join('\n');
-}
-
 return view.extend({
 	load: function() {
 		return Promise.all([ readAll(), readQuality() ]);
 	},
 
 	render: function(data) {
-		var open = {}, rawOpen = false, off = false;
+		var open = {}, off = false;
 		var container = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('MoCA 2.5 Status')),
 			E('div', { 'id': 'moca-privacy' }),
 			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'id': 'moca-overview' }),
-				E('div', { 'id': 'moca-raw' })
+				E('div', { 'id': 'moca-overview' })
 			]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Link quality per node')),
@@ -221,12 +208,6 @@ return view.extend({
 			var ov = container.querySelector('#moca-overview');
 			ov.innerHTML = '';
 			ov.appendChild(mc.kvTable(overviewRows(d, q)));
-
-			var raw = container.querySelector('#moca-raw');
-			var blk = mc.rawBlock(rawText(d, q), _('Show raw values'), rawOpen);
-			blk.addEventListener('toggle', function() { rawOpen = blk.open; });
-			raw.innerHTML = '';
-			raw.appendChild(blk);
 		}
 
 		function updateQuality(q) {
