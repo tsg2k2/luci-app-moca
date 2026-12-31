@@ -170,7 +170,6 @@ return view.extend({
 		var open = {}, off = false;
 		var container = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('MoCA 2.5 Status')),
-			E('div', { 'id': 'moca-privacy' }),
 			E('div', { 'class': 'cbi-section' }, [
 				E('div', { 'id': 'moca-overview' })
 			]),
@@ -186,13 +185,20 @@ return view.extend({
 			])
 		]);
 
+		/* above the tab bar, where the theme puts its own warnings */
+		var privacy = E('div', { 'style': 'display:none' }), tabs = document.querySelector('#tabmenu');
+		if (tabs)
+			tabs.parentNode.insertBefore(privacy, tabs);
+		else
+			container.insertBefore(privacy, container.firstChild);
+
 		/* Coax is a shared medium: without privacy, anything that reaches the cable joins the LAN. */
 		function updatePrivacy(d) {
-			var el = container.querySelector('#moca-privacy');
-			el.innerHTML = '';
-			if (d.moca_link_status !== 'up' || d.moca_security_enabled !== '0')
+			var off = (d.moca_link_status === 'up' && d.moca_security_enabled === '0');
+			privacy.style.display = off ? '' : 'none';
+			if (!off || privacy.firstChild)
 				return;
-			el.appendChild(E('div', { 'class': 'alert-message warning' }, [
+			privacy.appendChild(E('div', { 'class': 'alert-message warning' }, [
 				E('strong', {}, _('MoCA privacy is off.')), ' ',
 				_('Traffic on the coax is not encrypted, and any MoCA device that reaches the cable joins this ' +
 				  'network. Coax can run past your home: a shared building line, or an entry point without a ' +
