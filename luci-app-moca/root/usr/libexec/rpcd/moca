@@ -124,6 +124,34 @@ cred_vendor() {
 	esac
 }
 
+# The vendor profile by who made the adapter: Askey makes Verizon's, CIG Frontier's.
+mac_vendor() {
+	case "$(echo "$1" | tr 'A-F' 'a-f')" in
+	00:11:f5:*|00:16:e3:*|00:1b:9e:*|00:21:63:*|00:24:d2:*|00:26:b6:*|00:90:96:*|\
+		08:33:ed:*|08:6a:0a:*|08:b0:55:*|1c:24:cd:*|1c:b0:44:*|24:ec:99:*|2c:ea:dc:*|\
+		38:88:71:*|4c:ab:f8:*|4c:ed:de:*|50:5f:b5:*|74:93:da:*|78:29:ed:*|7c:b7:33:*|\
+		7c:db:98:*|80:78:71:*|88:de:7c:*|90:d3:cf:*|94:32:51:*|94:91:7f:*|a0:64:8f:*|\
+		a4:97:33:*|b0:ea:bc:*|b4:74:9f:*|b4:82:fe:*|b4:ee:b4:*|c0:d9:62:*|c8:b4:22:*|\
+		d4:7b:b0:*|d8:fb:5e:*|e0:ca:94:*|e0:ce:c3:*|e8:39:df:*|e8:d1:1b:*|f4:52:46:*|\
+		f4:69:42:*|f8:5b:3b:*|fc:12:63:*|fc:b4:e6:*)
+		echo verizon ;;
+	00:c8:96:*|04:b6:be:*|30:60:0a:*|34:b5:a3:*|54:04:63:*|5c:18:dd:*|60:57:47:*|\
+		7c:9f:07:*|a4:81:7a:*|cc:cf:83:*|e4:8e:10:*|ec:84:b4:*|f4:0b:9f:*|fc:b2:d6:*)
+		echo frontier ;;
+	*)	echo generic ;;
+	esac
+}
+
+# vendor_of <user:pass> <mac> <guid>: a known factory password tells, and for one
+# of the owner's own the maker does.
+vendor_of() {
+	local v="$(cred_vendor "$1")" m
+	for m in "$2" "$3"; do
+		[ "$v" = generic ] && v="$(mac_vendor "$m")"
+	done
+	echo "$v"
+}
+
 # 1 when this router's DHCP server gave <ip> to <mac>, else 0.
 has_lease() {
 	awk -v ip="$1" -v mac="$2" 'tolower($2) == tolower(mac) && $3 == ip { f = 1 } END { print f + 0 }' \
@@ -135,13 +163,17 @@ has_lease() {
 probe_ms() {
 	local ip="$1" mac="$2" via="$3" guid="$4" tmo cred hdr chip name sw r code first
 	tmo="$(cfg_timeout)"
+	IS_MS=0		# for the caller: an adapter, whether or not a login worked
 	# Fast reachability gate: one short request.  If nothing answers HTTP here
 	# (code 000), bail immediately instead of spending a full timeout on every
 	# credential -- that's what made whole-network discovery exceed the ubus
 	# call timeout when several candidates were dead.
 	first="$(printf '%s\n' $CREDS | head -1)"
-	code="$(curl -s -m 2 -o /dev/null -w '%{http_code}' -H "$(basic_hdr "$first")" \
+	r="$(curl -s -m 2 -o /dev/null -D - -w '%{http_code}' -H "$(basic_hdr "$first")" \
 		-X POST "http://$ip/ms/1/0x303/GET" 2>/dev/null)"
+	code="$(echo "$r" | tail -n 1)"
+	# the web server of these adapters, whoever sells them
+	case "$r" in *InterNiche*) IS_MS=1 ;; esac
 	case "$code" in 000|"") return 1 ;; esac
 	for cred in $CREDS; do
 		hdr="$(basic_hdr "$cred")"
@@ -158,7 +190,7 @@ probe_ms() {
 				json_add_string name "$name"
 				json_add_string sw "$sw"
 				json_add_string cred "${cred%%:*}"
-				json_add_string vendor "$(cred_vendor "$cred")"
+				json_add_string vendor "$(vendor_of "$cred" "$mac" "$guid")"
 				json_add_string via "$via"
 				[ -n "$guid" ] && json_add_string guid "$guid"
 				json_add_boolean lease "$(has_lease "$ip" "$mac")"
@@ -297,7 +329,7 @@ method_adopt() {
 				"http://$ip/ms/1/0x303/GET" 2>/dev/null)"
 			case "$r" in *'"data"'*)
 				username="${c%%:*}"; password="${c#*:}"
-				[ "$vendor" = generic ] && vendor="$(cred_vendor "$c")"
+				[ "$vendor" = generic ] && vendor="$(vendor_of "$c" "$mac" "$guid")"
 				break ;;
 			esac
 		done
@@ -523,6 +555,7 @@ bg_scan() {
 			json_add_string mac "$mac"
 			json_add_string guid "$guid"
 			json_add_string via "arp"
+			[ "$IS_MS" = 1 ] && json_add_string vendor "$(vendor_of "" "$mac" "$guid")"
 			json_add_boolean lease "$(has_lease "$ip" "$mac")"
 			json_close_object
 		}

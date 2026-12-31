@@ -672,7 +672,9 @@ return view.extend({
 					])
 				]);
 				found.forEach(function(a) {
-					var vendor = a.vendor || 'generic';
+					/* in the list already: only its address can be news */
+					var have = known(a, shared);
+					var vendor = (have && have.vendor) || a.vendor || 'generic';
 					var vlabel = (VENDORS[vendor] || {}).label || vendor;
 					/* a reservation means something only for an address our DHCP server gave out */
 					var keep = E('input', { 'type': 'checkbox', 'class': 'cbi-input-checkbox',
@@ -681,8 +683,6 @@ return view.extend({
 					var adopt = mc.button(_('Adopt'), 'add', function() {
 						return adoptAs(a, vlabel + ' (' + a.ip + ')', vendor, a.cred || 'admin', '', reserve());
 					});
-					/* in the list already: only its address can be news */
-					var have = known(a, shared);
 					var update = have && mc.button(_('Use this address'), 'add', function() {
 						return adoptAs(a, have.name || a.ip, vendor, '', '', '0');
 					});
@@ -692,14 +692,15 @@ return view.extend({
 						mc.dialog(_('Adopt with its password'),
 							_('Web password of the adapter at %s (user admin). Many units print it on the label.').format(a.ip),
 							_('Adopt'), 'add', function(v) {
-								return adoptAs(a, 'MoCA ' + (a.mac || a.ip), 'generic', 'admin', v.pw, reserve());
+								return adoptAs(a, vendor === 'generic' ? 'MoCA ' + (a.mac || a.ip) : vlabel + ' (' + a.ip + ')', vendor, 'admin', v.pw, reserve());
 							}, [ { key: 'pw', label: _('Web password'), password: true, optional: false } ]);
 					});
 					tbl.appendChild(E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td' }, a.ip + (shared.indexOf(a.ip) >= 0 ? ' ' + _('(shared)') : '')),
 						E('td', { 'class': 'td' }, a.mac || '–'),
 						E('td', { 'class': 'td' }, a.chip ? chipName(a.chip) : '–'),
-						E('td', { 'class': 'td' }, a.chip ? vlabel : _('login not known')),
+						E('td', { 'class': 'td' }, a.chip ? vlabel : (vendor === 'generic' ? _('login not known')
+							: _('%s, login not known').format(vlabel))),
 						E('td', { 'class': 'td' }, VIA[a.via] || a.via),
 						/* on a phone the row is a flex box: a line of its own */
 						E('td', { 'class': 'td', 'style': 'flex:1 1 100%' }, E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.4em' },
