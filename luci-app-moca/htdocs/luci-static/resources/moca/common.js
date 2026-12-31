@@ -284,10 +284,60 @@ function inset(content) {
 	return E('div', { 'style': 'padding:.5em var(--section-inset, 0)' }, content);
 }
 
+/* the themes' own colours; Argon and Bootstrap name them differently */
+var BAD = 'color:var(--error-color-high, var(--danger, #c00))';
+var GOOD = 'color:var(--success-color-high, var(--success, #080))';
+var DIM = 'opacity:.7';
+
+function bad(v) { return E('span', { 'style': BAD }, text(v)); }
+
+/* a button that shows it is working until the promise fn returns is done */
+function button(label, cls, fn, attrs) {
+	return E('button', Object.assign({
+		'class': 'btn cbi-button' + (cls ? ' cbi-button-' + cls : ''),
+		'click': ui.createHandlerFn(null, fn)
+	}, attrs), [ label ]);
+}
+
+/*
+ * Ask before doing something.  fields = [ { key, label, value, password,
+ * datatype, placeholder, optional } ] adds inputs; fn gets their values by key
+ * and may return a promise, the dialog closes when it is done.
+ */
+function dialog(title, message, label, cls, fn, fields) {
+	var inputs = (fields || []).map(function(f) {
+		return { f: f, w: new ui.Textfield(f.value || '', {
+			password: f.password, datatype: f.datatype, placeholder: f.placeholder,
+			optional: f.optional !== false }) };
+	});
+
+	ui.showModal(title, [
+		E('p', {}, [ message ])
+	].concat(inputs.map(function(i) {
+		return E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title' }, [ i.f.label ]),
+			E('div', { 'class': 'cbi-value-field' }, i.w.render())
+		]);
+	}), [
+		E('div', { 'class': 'right' }, [
+			E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
+			button(label, cls, function() {
+				var values = {}, ok = true;
+				inputs.forEach(function(i) {
+					i.w.triggerValidation();
+					ok = ok && i.w.isValid() && (i.f.optional !== false || i.w.getValue() !== '');
+					values[i.f.key] = i.w.getValue().trim();
+				});
+				return ok ? Promise.resolve(fn(values)).finally(ui.hideModal) : null;
+			})
+		])
+	]));
+}
+
 /* "label: value" lines for a table cell */
 function kvLines(rows) {
 	return E('div', {}, rows.map(function(r) {
-		return E('div', {}, [ E('span', { 'style': 'color:#888' }, [ r[0] + ': ' ]) ].concat(text(r[1])));
+		return E('div', {}, [ E('span', { 'style': DIM }, [ r[0] + ': ' ]) ].concat(text(r[1])));
 	}));
 }
 
@@ -441,6 +491,9 @@ var BandPicker = ui.AbstractElement.extend({
 			msg = _('The stored value "%s" is not a band mask.').format(this.raw);
 			bad = true;
 		}
+		else if (m === 0 && !this.touched && this.raw === '') {
+			msg = '';
+		}
 		else if (m === 0) {
 			bad = !this.options.allowNone;
 			msg = bad ? _('Tick at least one band.') : _('No band ticked: off on every band (mask value 0).');
@@ -449,7 +502,7 @@ var BandPicker = ui.AbstractElement.extend({
 			msg = _('Mask value %d (0x%x)').format(m, m);
 		}
 		this.hintEl.textContent = msg;
-		this.hintEl.style.color = bad ? '#c00' : '#888';
+		this.hintEl.style.cssText = 'font-size:90%;' + (bad ? BAD : DIM);
 		this.hintEl.style.display = msg ? '' : 'none';
 	},
 
@@ -566,6 +619,12 @@ return baseclass.extend({
 	kvTable: kvTable,
 	inset: inset,
 	kvLines: kvLines,
+	BAD: BAD,
+	GOOD: GOOD,
+	DIM: DIM,
+	bad: bad,
+	button: button,
+	dialog: dialog,
 	phoneTable: phoneTable,
 	wordsText: wordsText,
 

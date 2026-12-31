@@ -62,7 +62,7 @@ function lowSnr(chs) {
 }
 
 function cell(v, warn) {
-	return E('td', { 'class': 'td', 'style': warn ? 'color:#c00;font-weight:bold' : '' }, mc.text(v));
+	return E('td', { 'class': 'td', 'style': warn ? mc.BAD + ';font-weight:bold' : null }, mc.text(v));
 }
 
 function channelTable(n) {
@@ -239,9 +239,7 @@ return view.extend({
 			]) ]);
 			q.nodes.forEach(function(n) {
 				var info = n.info || {};
-				var btn = E('button', { 'class': 'cbi-button cbi-button-neutral' },
-					open[n.id] ? _('Hide channels') : _('Channels'));
-				btn.addEventListener('click', function() {
+				var btn = mc.button(open[n.id] ? _('Hide channels') : _('Channels'), 'neutral', function() {
 					open[n.id] = !open[n.id];
 					updateQuality(q);
 				});

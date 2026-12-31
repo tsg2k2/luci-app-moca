@@ -5,6 +5,7 @@
 'require poll';
 'require moca.phy as phy';
 'require moca.common as mc';
+'require moca.chart as chart';
 
 /*
  * Coax nodes — the whole MoCA network as seen by the router's own chip over
@@ -288,7 +289,7 @@ function cmdTerm(c) {
 function cmdLabel(c) {
 	var label = E('span', { 'title': cmdTerm(c) }, c.name);
 	return (c.special || (c.b && c.b.length >= 1)) ? label
-		: [ label, E('span', { 'style': 'color:#888' }, ' (' + _('this router') + ')') ];
+		: [ label, E('span', { 'style': mc.DIM }, ' (' + _('this router') + ')') ];
 }
 
 /* Resolves to { err } | { text } | { rows, words, bytes }. */
@@ -318,7 +319,7 @@ function wordsNode(w) {
 /* The decoded rows, or the words of a reply that has no decoder. */
 function resultNode(res) {
 	if (res.err)
-		return E('span', { 'style': 'color:#c00' }, [ _('error: ') + res.err ]);
+		return mc.bad(_('error: ') + res.err);
 	if (res.text)
 		return E('span', {}, [ res.text ]);
 	var out = [];
@@ -327,7 +328,7 @@ function resultNode(res) {
 	else if (!res.words.length)
 		out.push(E('em', {}, _('empty reply')));
 	else
-		out.push(E('div', { 'style': 'color:#888;font-size:90%' }, _('Not decoded, %d bytes:').format(res.bytes)),
+		out.push(E('div', { 'style': mc.DIM + ';font-size:90%' }, _('Not decoded, %d bytes:').format(res.bytes)),
 			wordsNode(res.words));
 	return E('div', {}, out);
 }
@@ -348,93 +349,51 @@ function isSecretRead(cmd) {
 function sendRaw(cmd, el) {
 	el.innerHTML = '';
 	if (isSecretRead(cmd)) {
-		el.appendChild(E('span', { 'style': 'color:#c00' },
+		el.appendChild(mc.bad(
 			_('Not sent: this command reads a coax password back, and passwords are write-only here.')));
 		return;
 	}
 	el.textContent = '…';
-	callNodeCmd(cmd).then(function(r) { setResult(el, rawReplyNode(r)); });
+	return callNodeCmd(cmd).then(function(r) { setResult(el, rawReplyNode(r)); });
 }
 
 /* A typed command's reply: byte count and the words, index first. */
 function rawReplyNode(r) {
 	var p = mocaParse(r);
 	if (p.err)
-		return E('span', { 'style': 'color:#c00' }, [ _('error: ') + p.err ]);
+		return mc.bad(_('error: ') + p.err);
 	return E('div', {}, [
-		E('div', { 'style': 'color:#888;font-size:90%' }, _('%d bytes').format(p.bytes)),
+		E('div', { 'style': mc.DIM + ';font-size:90%' }, _('%d bytes').format(p.bytes)),
 		wordsNode(p.words)
 	]);
 }
 
-/* Bit loading of one channel as an SVG column chart, 0..10 bits. */
-function bitChart(bits, title) {
-	var W = 512, H = 80, ns = 'http://www.w3.org/2000/svg';
-	var svg = document.createElementNS(ns, 'svg');
-	svg.setAttribute('viewBox', '0 0 ' + W + ' ' + (H + 2));
-	svg.setAttribute('preserveAspectRatio', 'none');
-	svg.setAttribute('style', 'width:100%;height:90px;display:block;color:var(--primary-color-high, #3b7dd8)');
-	[ 2, 4, 6, 8, 10 ].forEach(function(b) {
-		var y = H - b * H / 10;
-		var l = document.createElementNS(ns, 'line');
-		l.setAttribute('x1', 0); l.setAttribute('x2', W); l.setAttribute('y1', y); l.setAttribute('y2', y);
-		l.setAttribute('stroke', 'currentColor'); l.setAttribute('stroke-opacity', '0.15');
-		l.setAttribute('stroke-width', '0.5'); l.setAttribute('vector-effect', 'non-scaling-stroke');
-		svg.appendChild(l);
-	});
-	var d = '';
-	bits.forEach(function(b, i) { if (b) d += 'M' + i + ' ' + H + 'v-' + (b * H / 10) + 'h1v' + (b * H / 10) + 'z'; });
-	var p = document.createElementNS(ns, 'path');
-	p.setAttribute('d', d); p.setAttribute('fill', 'currentColor');
-	svg.appendChild(p);
-	var used = bits.filter(function(b) { return b; });
-	var avg = used.length ? (used.reduce(function(a, b) { return a + b; }, 0) / used.length).toFixed(1) : '0';
-	return E('div', { 'style': 'margin:.6em 0' }, [
-		E('div', { 'style': 'font-size:90%' },
-			_('%s: %d of 512 subcarriers used, %s bits average').format(title, used.length, avg)),
-		svg ]);
+/* Bit loading of one channel, 0..10 bits per subcarrier. */
+function bitChart(bits, title, width) {
+	var used = bits.filter(function(b) { return b; }).length;
+
+	return chart.render({
+		title: _('%s: %d of 512 subcarriers used').format(title, used), label: _('bits'),
+		start: 0, step: 1, x: { unit: _('(subcarrier)') },
+		rows: bits.map(function(b) { return [ b, b || NaN ]; }),
+		min: 0, max: 10, nolast: true, format: '%.1lf',
+		series: [ { title: _('Used subcarriers'), color: '3b7dd8', line: 0, value: 1, area: true, width: 1 } ]
+	}, width);
 }
 
-/* Spectrum as an SVG line, level in dB against MHz. */
-function specChart(pts, title) {
-	var W = 600, H = 160, ns = 'http://www.w3.org/2000/svg';
-	var fmin = pts[0][0], fmax = pts[pts.length - 1][0];
-	var lo = Infinity, hi = -Infinity;
-	pts.forEach(function(p) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); });
-	lo = Math.floor(lo / 10) * 10; hi = Math.ceil(hi / 10) * 10;
-	if (hi <= lo) hi = lo + 10;
-	var X = function(f) { return (f - fmin) / Math.max(fmax - fmin, 1) * W; };
-	var Y = function(v) { return H - (v - lo) / (hi - lo) * H; };
-	var svg = document.createElementNS(ns, 'svg');
-	svg.setAttribute('viewBox', '-34 -4 ' + (W + 38) + ' ' + (H + 22));
-	svg.setAttribute('style', 'width:100%;height:auto;display:block;color:var(--primary-color-high, #3b7dd8)');
-	function txt(x, y, s, anchor) {
-		var t = document.createElementNS(ns, 'text');
-		t.setAttribute('x', x); t.setAttribute('y', y); t.setAttribute('font-size', '10');
-		t.setAttribute('fill', 'currentColor'); t.setAttribute('fill-opacity', '0.7');
-		t.setAttribute('text-anchor', anchor); t.textContent = s;
-		svg.appendChild(t);
-	}
-	function line(x1, y1, x2, y2) {
-		var l = document.createElementNS(ns, 'line');
-		l.setAttribute('x1', x1); l.setAttribute('x2', x2); l.setAttribute('y1', y1); l.setAttribute('y2', y2);
-		l.setAttribute('stroke', 'currentColor'); l.setAttribute('stroke-opacity', '0.15');
-		l.setAttribute('stroke-width', '0.5'); l.setAttribute('vector-effect', 'non-scaling-stroke');
-		svg.appendChild(l);
-	}
-	for (var v = lo; v <= hi; v += 10) { line(0, Y(v), W, Y(v)); txt(-4, Y(v) + 3, String(v), 'end'); }
-	for (var f = Math.ceil(fmin / 100) * 100; f <= fmax; f += 100) { line(X(f), 0, X(f), H); txt(X(f), H + 14, String(f), 'middle'); }
-	var d = '';
-	pts.forEach(function(p, i) {
-		/* a gap between blocks that returned no data breaks the line */
-		var gap = i && p[0] - pts[i - 1][0] > 1;
-		d += (i && !gap ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1);
-	});
-	var path = document.createElementNS(ns, 'path');
-	path.setAttribute('d', d); path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor');
-	path.setAttribute('stroke-width', '1.2'); path.setAttribute('vector-effect', 'non-scaling-stroke');
-	svg.appendChild(path);
-	return E('div', { 'style': 'margin:.6em 0' }, [ E('div', { 'style': 'font-size:90%' }, title), svg ]);
+/* Spectrum, level in dB against MHz; a block that returned no data is a gap. */
+function specChart(pts, title, width) {
+	var step = 100 / 512, start = pts[0][0], rows = [];
+
+	pts.forEach(function(p) { rows[Math.round((p[0] - start) / step)] = [ p[1] ]; });
+	for (var i = 0; i < rows.length; i++)
+		rows[i] = rows[i] || [ NaN ];
+
+	return chart.render({
+		title: title, label: 'dB', start: start, step: step, x: { unit: 'MHz', digits: 1 },
+		rows: rows, tight: true, nolast: true, format: '%.0lf dB',
+		series: [ { title: _('Level'), color: '3b7dd8', line: 0, value: 0, width: 1.2 } ]
+	}, width);
 }
 
 function setResult(el, res) {
@@ -468,15 +427,14 @@ function mocaNodeDialog(node, guid, who) {
 	var ovTbl = E('table', { 'class': 'table' });
 	function loadOv() {
 		ovTbl.innerHTML = '';
-		MOCA_CMDS.filter(function(c) { return c.ov; }).forEach(function(c) {
+		return Promise.all(MOCA_CMDS.filter(function(c) { return c.ov; }).map(function(c) {
 			var v = E('td', { 'class': 'td left' }, '…');
 			ovTbl.appendChild(E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td left', 'width': '28%' }, cmdLabel(c)), v ]));
-			mocaRun(c, node, {}).then(function(res) { setResult(v, resultNode(res)); });
-		});
+			return mocaRun(c, node, {}).then(function(res) { setResult(v, resultNode(res)); });
+		}));
 	}
-	var refetch = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Re-fetch'));
-	refetch.addEventListener('click', loadOv);
+	var refetch = mc.button(_('Re-fetch'), 'action', loadOv);
 	panes.ov.appendChild(E('div', {}, [
 		E('p', { 'class': 'cbi-value-description' },
 			_('This is the router\'s MoCA chip talking: its view of the link to this node, and rows ' +
@@ -504,15 +462,12 @@ function mocaNodeDialog(node, guid, who) {
 				ctrls.push(E('span', { 'style': 'margin-right:.6em' }, [ inp.l + ' ', el ]));
 			});
 			var out = E('div', { 'style': 'margin-top:.2em' });
-			var btn = E('button', { 'class': 'cbi-button ' +
-				(c.danger ? 'cbi-button-negative' : 'cbi-button-action'),
-				'style': 'width:14em;max-width:100%;height:auto;white-space:normal', 'title': cmdTerm(c) }, c.name);
-			btn.addEventListener('click', function() {
+			var btn = mc.button(c.name, c.danger ? 'negative' : 'action', function() {
 				var vals = {};
 				Object.keys(inputs).forEach(function(k) { vals[k] = inputs[k].value; });
 				out.textContent = '…';
-				mocaRun(c, node, vals).then(function(res) { setResult(out, resultNode(res)); });
-			});
+				return mocaRun(c, node, vals).then(function(res) { setResult(out, resultNode(res)); });
+			}, { 'style': 'width:14em;max-width:100%;height:auto;white-space:normal', 'title': cmdTerm(c) });
 			tbl.appendChild(E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td left', 'width': '28%', 'style': 'vertical-align:top' }, E('div', {}, btn)),
 				E('td', { 'class': 'td left' }, ctrls.concat([ out ]))
@@ -526,28 +481,27 @@ function mocaNodeDialog(node, guid, who) {
 	function loadBits(dir) {
 		bitsOut.innerHTML = '';
 		bitsOut.appendChild(E('em', {}, _('Reading…')));
-		phy.linkBitLoading(node, dir, 5).then(function(chs) {
+		return phy.linkBitLoading(node, dir, 5).then(function(chs) {
 			bitsOut.innerHTML = '';
+			var width = chart.width(bitsOut);
 			var any = false;
 			chs.forEach(function(bits, ch) {
 				if (!bits) return;
 				any = true;
-				bitsOut.appendChild(bitChart(bits, _('Channel %d').format(ch)));
+				bitsOut.appendChild(bitChart(bits, _('Channel %d').format(ch), width));
 			});
 			if (!any)
 				bitsOut.appendChild(E('em', {}, _('No profile for this link (this router, or the node is not admitted).')));
 		});
 	}
-	var bitsRx = E('button', { 'class': 'cbi-button cbi-button-action' }, _('RX from this node'));
-	var bitsTx = E('button', { 'class': 'cbi-button cbi-button-action', 'style': 'margin-left:.4em' }, _('TX to this node'));
-	bitsRx.addEventListener('click', function() { loadBits('rx'); });
-	bitsTx.addEventListener('click', function() { loadBits('tx'); });
+	var bitsRx = mc.button(_('RX from this node'), 'action', function() { return loadBits('rx'); });
+	var bitsTx = mc.button(_('TX to this node'), 'action', function() { return loadBits('tx'); });
 	panes.bits.appendChild(E('div', {}, [
 		E('p', { 'class': 'cbi-value-description' },
 			_('Bits per subcarrier on each 100 MHz channel (512 subcarriers, up to 10 bits). Gaps at 0 are ' +
 			  'unused or notched subcarriers; a dip across many subcarriers points at noise or a reflection ' +
 			  'at those frequencies.')),
-		bitsRx, bitsTx, bitsOut ]));
+		bitsRx, ' ', bitsTx, bitsOut ]));
 
 	if (canWrite) {
 	addTab('spec', _('Spectrum'));
@@ -564,23 +518,21 @@ function mocaNodeDialog(node, guid, who) {
 		}
 		specBtns.forEach(function(x) { x.disabled = true; });
 		specOut.appendChild(E('em', {}, _('Measuring, about one second per 100 MHz…')));
-		phy.spectrum(src, a, b).then(function(r) {
+		return phy.spectrum(src, a, b).then(function(r) {
 			specOut.innerHTML = '';
 			if (r.error) { specOut.appendChild(E('em', {}, r.error)); return; }
 			if (!r.points.length) { specOut.appendChild(E('em', {}, _('No data in this range.'))); return; }
 			specOut.appendChild(specChart(r.points, src == null
-				? _('Noise floor at this router, no node sending (dB)')
-				: _('Received at this router while node %d sends a probe (dB)').format(src)));
+				? _('Noise floor at this router, no node sending')
+				: _('Received at this router while node %d sends a probe').format(src), chart.width(specOut)));
 			if (r.missing.length)
 				specOut.appendChild(E('div', { 'class': 'cbi-value-description' },
 					_('No data from the blocks starting at %s MHz.').format(r.missing.join(', '))));
 		}).finally(function() { specBtns.forEach(function(x) { x.disabled = false; }); });
 	}
-	var specNode = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Probe from this node'));
-	var specNoise = E('button', { 'class': 'cbi-button cbi-button-action', 'style': 'margin-left:.4em' }, _('Noise floor'));
+	var specNode = mc.button(_('Probe from this node'), 'action', function() { return loadSpec(node); });
+	var specNoise = mc.button(_('Noise floor'), 'action', function() { return loadSpec(null); });
 	specBtns = [ specNode, specNoise ];
-	specNode.addEventListener('click', function() { loadSpec(node); });
-	specNoise.addEventListener('click', function() { loadSpec(null); });
 	panes.spec.appendChild(E('div', {}, [
 		E('p', { 'class': 'cbi-value-description' },
 			_('What this router receives across the band, 195 kHz per point. "Probe from this node" has that node ' +
@@ -588,17 +540,15 @@ function mocaNodeDialog(node, guid, who) {
 			  'nobody sending, which shows interference. Each 100 MHz block is a short coax-network ' +
 			  'transaction. The absolute scale of the levels is not confirmed.')),
 		E('span', {}, [ _('From') + ' ', specFrom, ' ' + _('to') + ' ', specTo, ' MHz ' ]),
-		specNode, specNoise, specOut ]));
+		specNode, ' ', specNoise, specOut ]));
 
 	addTab('raw', _('Raw command'));
 	var rin = E('input', { 'type': 'text', 'class': 'cbi-input-text',
 		'style': 'width:24em;max-width:100%', 'placeholder': '0x1010022 ' + mwHex(node) });
 	var rout = E('div', { 'style': 'margin-top:.4em' });
-	var rbtn = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Send'));
-	rbtn.addEventListener('click', function() {
+	var rbtn = mc.button(_('Send'), 'action', function() {
 		var v = (rin.value || '').trim();
-		if (!v) return;
-		sendRaw(v, rout);
+		return v ? sendRaw(v, rout) : null;
 	});
 	panes.raw.appendChild(E('div', {}, [
 		E('p', { 'class': 'cbi-value-description' },
@@ -608,8 +558,7 @@ function mocaNodeDialog(node, guid, who) {
 		rin, ' ', rbtn, rout ]));
 	}
 
-	var closeBtn = E('button', { 'class': 'cbi-button' }, _('Close'));
-	closeBtn.addEventListener('click', ui.hideModal);
+	var closeBtn = E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close'));
 
 	var what = mc.roles(node, who || {});
 	ui.showModal(_('Node %d — %s').format(node, guid || '') + (what.length ? ' (' + what.join(', ') + ')' : ''), [
@@ -684,13 +633,10 @@ return view.extend({
 					var cell = [];
 					var adapter = n.guid ? byMac[String(n.guid).toLowerCase()] : null;
 
-					var ctl = E('button', { 'class': 'cbi-button cbi-button-action',
-						'style': 'margin-right:.4em' }, _('Details'));
-					ctl.addEventListener('click', function() { mocaNodeDialog(id, n.guid, who); });
-					cell.push(ctl);
+					cell.push(mc.button(_('Details'), 'action', function() { mocaNodeDialog(id, n.guid, who); }), ' ');
 					if (adapter)
 						cell.push(E('a', {
-							'class': 'cbi-button cbi-button-action',
+							'class': 'btn cbi-button cbi-button-action',
 							'href': L.url('admin/network/moca/adapters'),
 							'title': adapter.name + ' @ ' + adapter.host
 						}, _('Adapter page')));
@@ -699,7 +645,7 @@ return view.extend({
 					var devName = adapter ? adapter.name
 						: (n.host || (id === who.self ? _('this router') : ''));
 					var devCell = [ E('span', {}, [ devName || '–' ]) ];
-					if (n.ip) devCell.push(E('span', { 'style': 'color:#888' }, [ ' (' + n.ip + ')' ]));
+					if (n.ip) devCell.push(E('span', { 'style': mc.DIM }, [ ' (' + n.ip + ')' ]));
 
 					/* the driver's own word (self / nc / peer) when the ids are not known */
 					var role = mc.roles(id, who);
@@ -727,17 +673,14 @@ return view.extend({
 			});
 		}
 
-		var refreshBtn = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Refresh'));
-		refreshBtn.addEventListener('click', loadCoax);
+		var refreshBtn = mc.button(_('Refresh'), 'action', function() { return loadCoax(); });
 
 		var cmdIn = E('input', { 'type': 'text', 'class': 'cbi-input-text',
 			'style': 'width:24em;max-width:100%', 'placeholder': '0x1010022 0x00000001' });
 		var cmdOut = E('div', { 'style': 'margin-top:.4em' });
-		var cmdBtn = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Send'));
-		cmdBtn.addEventListener('click', function() {
+		var cmdBtn = mc.button(_('Send'), 'action', function() {
 			var v = (cmdIn.value || '').trim();
-			if (!v) return;
-			sendRaw(v, cmdOut);
+			return v ? sendRaw(v, cmdOut) : null;
 		});
 
 		/* ---- full per-node rate matrix (one rate report per node) ---- */
@@ -745,7 +688,7 @@ return view.extend({
 		function loadMatrix() {
 			matrixBody.innerHTML = '';
 			matrixBody.appendChild(mc.inset(E('em', {}, _('Building rate matrix…'))));
-			Promise.all([ callCensus(), readLocal() ]).then(function(res) {
+			return Promise.all([ callCensus(), readLocal() ]).then(function(res) {
 				var c = res[0], who = whoIs(c, res[1]);
 				var ns = (c && c.nodes || []).map(function(n) { return parseInt(n.node, 10); });
 				return phy.run(ns.map(function(n) {
@@ -775,8 +718,7 @@ return view.extend({
 					_('Matrix failed: ') + (e.message || e)));
 			});
 		}
-		var matrixBtn = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Show rate matrix'));
-		matrixBtn.addEventListener('click', loadMatrix);
+		var matrixBtn = mc.button(_('Show rate matrix'), 'action', loadMatrix);
 
 		loadCoax();
 		poll.add(function() { return loadCoax(true); }, 8);

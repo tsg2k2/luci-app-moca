@@ -266,7 +266,7 @@ function renderNetwork(id, target) {
 					E('td', { 'class': 'td' }, span(x.snr, 'dB')),
 					E('td', { 'class': 'td' }, x.txp == null ? '–' : mc.dbm(x.txp)),
 					E('td', { 'class': 'td' }, x.bad == null ? '–' : mc.num(x.good)),
-					E('td', { 'class': 'td', 'style': x.bad > 0 ? 'color:#c00;font-weight:bold' : '' },
+					E('td', { 'class': 'td', 'style': x.bad > 0 ? mc.BAD + ';font-weight:bold' : null },
 						x.bad == null ? '–' : mc.badRate(x.bad, x.good))
 				]));
 			});
@@ -365,45 +365,46 @@ function cfgControl(p) {
 		};
 	}
 	else if (p.type === 'choice') {
-		c.node = E('select', { 'class': 'cbi-input-select' }, p.choices.map(function(ch) {
-			return E('option', { 'value': ch[0] }, ch[1]);
-		}));
-		c.node.selectedIndex = -1;
+		var choices = { '': _('not read yet') };
+		p.choices.forEach(function(ch) { choices[ch[0]] = ch[1]; });
+		c.w = new ui.Select('', choices, { sort: p.choices.map(function(ch) { return String(ch[0]); }) });
+		c.node = c.w.render();
 		c.show = function(v) {
+			var sel = c.node.querySelector('select');
 			if (!p.choices.some(function(ch) { return ch[0] === v; }))
-				c.node.appendChild(E('option', { 'value': v }, _('%d (not a known value)').format(v)));
-			c.node.value = String(v);
+				sel.appendChild(E('option', { 'value': v }, _('%d (not a known value)').format(v)));
+			sel.value = String(v);
 		};
 		c.read = function() {
-			return (c.node.value === '') ? { error: _('not read yet') } : { value: parseInt(c.node.value, 10) };
+			var v = c.node.querySelector('select').value;
+			return (v === '') ? { error: _('not read yet') } : { value: parseInt(v, 10) };
 		};
 	}
 	else {
-		c.input = E('input', { 'type': 'text', 'class': 'cbi-input-text',
-			'style': 'max-width:100%;width:' + (p.type === 'ascii' ? '16em' : '9em') });
-		c.node = c.input;
+		c.w = new ui.Textfield('', {
+			password: p.secret,
+			placeholder: p.secret ? _('not shown; type to change') : null,
+			datatype: p.type === 'ip' ? 'ip4addr("nomask")'
+				: (p.type === 'int' ? 'range(%d,%d)'.format(p.min, p.max) : null)
+		});
+		c.node = c.w.render();
 		if (p.unit)
-			c.extra.push(E('span', { 'style': 'margin-left:.4em' }, p.unit));
-		if (p.secret) {
-			c.input.type = 'password';
-			c.input.placeholder = _('not shown; type to change');
-		}
+			c.extra.push(E('span', {}, p.unit));
 		if (p.says) {
-			c.said = E('span', { 'style': 'margin-left:.6em;color:#888' });
+			c.said = E('span', { 'style': mc.DIM });
 			c.extra.push(c.said);
-			c.input.addEventListener('input', function() {
-				var m = mc.parseMask(c.input.value);
+			c.node.addEventListener('input', function() {
+				var m = mc.parseMask(c.w.getValue());
 				c.said.textContent = (m == null) ? '' : p.says(m);
 			});
 		}
 		c.show = function(v) {
-			if (p.type === 'hex') c.input.value = '0x' + v.toString(16);
-			else if (p.type === 'ip') c.input.value = mc.ip(v);
-			else c.input.value = String(v);
+			c.w.setValue(p.type === 'hex' ? '0x' + v.toString(16) : (p.type === 'ip' ? mc.ip(v) : String(v)));
+			c.w.triggerValidation();
 			if (c.said) c.said.textContent = p.says(v);
 		};
 		c.read = function() {
-			var raw = (c.input.value || '').trim();
+			var raw = c.w.getValue().trim();
 			if (p.type === 'ip') {
 				var ipw = ip2word(raw);
 				return (ipw == null) ? { error: _('not an IPv4 address') } : { value: '0x' + ipw.toString(16) };
@@ -443,13 +444,12 @@ function renderConfig(id, target) {
 
 	CFG_GROUPS.forEach(function(grp) {
 		target.appendChild(E('h4', {}, grp.title));
-		var tbl = E('table', { 'class': 'table' });
-		target.appendChild(tbl);
+		var list = E('div', { 'class': 'cbi-section-node' });
+		target.appendChild(list);
 
 		grp.params.forEach(function(p) {
 			var c = cfgControl(p);
-			var btn = E('button', { 'class': 'cbi-button cbi-button-save' }, _('Set'));
-			var st = E('span', { 'style': 'margin-left:.5em' });
+			var st = E('span');
 			var note = E('div', { 'class': 'cbi-value-description' }, p.help || '');
 
 			if (!p.secret)
@@ -463,23 +463,20 @@ function renderConfig(id, target) {
 						_('Bands this adapter is built to scan: %s.').format(mc.bandText(hwBands(parseInt(d[0], 16) >>> 0)));
 				});
 
-			btn.addEventListener('click', function() {
+			var btn = mc.button(_('Set'), 'save', function() {
 				var v = c.read();
-				st.style.color = '';
-				if (v.error) { st.textContent = v.error; st.style.color = '#c00'; return; }
-				st.textContent = _('saving…');
-				(v.words ? writeCfgWords(id, p.bank, p.pid, v.words) : writeCfg(id, p.bank, p.pid, v.value)).then(function(r) {
-					var ok = !r.error;
-					st.textContent = ok ? _('saved') : r.error;
-					st.style.color = ok ? '#080' : '#c00';
+				st.replaceChildren(v.error ? mc.bad(v.error) : '');
+				if (v.error) return;
+				return (v.words ? writeCfgWords(id, p.bank, p.pid, v.words) : writeCfg(id, p.bank, p.pid, v.value)).then(function(r) {
+					st.replaceChildren(r.error ? mc.bad(r.error) : E('span', { 'style': mc.GOOD }, _('saved')));
 				});
 			});
 
-			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '33%', 'style': 'vertical-align:top',
-					'title': (p.term ? p.term + ', ' : '') + _('parameter %s/%s').format(p.bank, p.pid) }, p.label),
-				E('td', { 'class': 'td left' }, [
-					E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:flex-start;gap:.4em' },
+			list.appendChild(E('div', { 'class': 'cbi-value' }, [
+				E('label', { 'class': 'cbi-value-title',
+					'title': (p.term ? p.term + ', ' : '') + _('parameter %s/%s').format(p.bank, p.pid) }, [ p.label ]),
+				E('div', { 'class': 'cbi-value-field' }, [
+					E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.5em;align-items:' + (p.type === 'bands' ? 'flex-end' : 'center') },
 						[ c.node ].concat(c.extra, [ btn, st ])),
 					note
 				])
@@ -502,22 +499,22 @@ function renderActions(id, target) {
 	/* goneOk: the adapter restarts before it answers, so no answer is the
 	 * expected result of that command. */
 	function actBtn(label, path, cls, confirmMsg, okMsg, goneOk) {
-		var b = E('button', { 'class': 'cbi-button ' + cls, 'style': 'margin-right:.5em' }, label);
-		b.addEventListener('click', function() {
-			if (!confirm(confirmMsg)) return;
-			action(id, path).then(function(r) {
-				var ok = !r.error || (goneOk && r.code === 0);
-				ui.addNotification(null, E('p', {}, ok ? okMsg : r.error));
+		return mc.button(label, cls, function() {
+			mc.dialog(label, confirmMsg, label, cls, function() {
+				return action(id, path).then(function(r) {
+					var ok = !r.error || (goneOk && r.code === 0);
+					ui.addNotification(null, E('p', {}, [ ok ? okMsg : r.error ]), ok ? null : 'warning');
+				});
 			});
 		});
-		return b;
 	}
 	var btns = mc.inset([]);
 	target.appendChild(btns);
-	btns.appendChild(actBtn(_('Reboot adapter'), '1/0xb00', 'cbi-button-reset',
+	btns.appendChild(actBtn(_('Reboot adapter'), '1/0xb00', 'reset',
 		_('Reboot this MoCA adapter? The coax link will drop briefly.'),
 		_('The adapter is restarting. It is back on the coax in about a minute.'), true));
-	btns.appendChild(actBtn(_('Factory restore'), '1/0xb01', 'cbi-button-negative',
+	btns.appendChild(document.createTextNode(' '));
+	btns.appendChild(actBtn(_('Factory restore'), '1/0xb01', 'negative',
 		_('Factory-restore this adapter? All its settings, its address included, go back to the defaults.'),
 		_('Factory settings restored. They take effect when the adapter restarts; it then answers on its factory address and has to be found again with a scan.'), false));
 }
@@ -604,8 +601,8 @@ return view.extend({
 
 		/* discovery */
 		var discResult = E('div');
-		var discBtn = E('button', { 'class': 'cbi-button cbi-button-action' }, _('Scan the coax network'));
-		var deepBtn = E('button', { 'class': 'cbi-button' }, _('Deep scan'));
+		var discBtn = mc.button(_('Scan the coax network'), 'action', function() { return scan('0'); });
+		var deepBtn = mc.button(_('Deep scan'), null, function() { return scan('1'); });
 		function chipName(v) {
 			var n = parseInt(v, 16);
 			return (v && !isNaN(n)) ? chipText(n) : '–';
@@ -621,16 +618,34 @@ return view.extend({
 			});
 		}
 		function move(a) {
-			var newip = window.prompt(_('New management address for %s (%s). Empty = DHCP. ' +
-				'It reboots to take the address.').format(a.ip, a.mac));
-			if (newip === null)
-				return;
-			var mask = newip ? window.prompt(_('Netmask'), '255.255.255.0') : '';
-			if (mask === null)
-				return;
-			callReaddress(a.ip, a.mac, newip, mask, '', newip ? '0' : '1').then(function(r) {
-				ui.addNotification(null, E('p', {}, r.error ? r.error :
-					_('%s is rebooting. Scan again to confirm its new address.').format(a.mac)));
+			mc.dialog(_('Change address'), _('New management address for %s (%s). Empty = DHCP. ' +
+				'It reboots to take the address.').format(a.ip, a.mac), _('Change address'), 'action', function(v) {
+				return callReaddress(a.ip, a.mac, v.ip, v.ip ? v.mask : '', '', v.ip ? '0' : '1').then(function(r) {
+					ui.addNotification(null, E('p', {}, [ r.error ? r.error :
+						_('%s is rebooting. Scan again to confirm its new address.').format(a.mac) ]));
+				});
+			}, [
+				{ key: 'ip', label: _('IP address'), datatype: 'ip4addr("nomask")', placeholder: _('DHCP') },
+				{ key: 'mask', label: _('Netmask'), datatype: 'ip4addr("nomask")', value: '255.255.255.0', optional: false }
+			]);
+		}
+		/* the inventory changed: read it again and redraw the form and the cards */
+		function reload() {
+			uci.unload('moca_other');
+			return Promise.all([ callList().catch(function() { return []; }), m.load() ]).then(function(r) {
+				cards.replaceChildren(deviceCards(r[0]));
+				return m.reset();
+			});
+		}
+		/* user and password: '' = the vendor's own */
+		function adoptAs(a, name, vendor, user, pw, reserve) {
+			return callAdopt(a.mac || '', a.ip, name, vendor, user, pw, reserve, a.guid || '').then(function(r) {
+				if (r && r.error)
+					throw new Error(r.error);
+				ui.addNotification(null, E('p', {}, [ _('Adopted %s as %s.').format(a.ip, name) ]));
+				return reload();
+			}).catch(function(e) {
+				ui.addNotification(null, E('p', {}, [ e.message || String(e) ]), 'warning');
 			});
 		}
 		function showScan(r) {
@@ -647,32 +662,21 @@ return view.extend({
 				found.forEach(function(a) {
 					var vendor = a.vendor || 'generic';
 					var vlabel = (VENDORS[vendor] || {}).label || vendor;
-					var adopt = E('button', { 'class': 'cbi-button cbi-button-add' }, _('Adopt'));
-					var mv = E('button', { 'class': 'cbi-button' }, _('Change address'));
 					/* a reservation means something only for an address our DHCP server gave out */
 					var keep = E('input', { 'type': 'checkbox', 'class': 'cbi-input-checkbox',
 						'style': 'margin:0', 'checked': a.lease ? '' : null });
 					function reserve() { return (a.lease && keep.checked) ? '1' : '0'; }
-					adopt.addEventListener('click', function() {
-						adopt.disabled = true;
-						/* carry the discovered vendor + username through; the password
-						 * comes from the vendor default (blank here). */
-						callAdopt(a.mac || '', a.ip, vlabel + ' (' + a.ip + ')',
-							vendor, a.cred || 'admin', '', reserve(), a.guid || '').then(function() {
-							ui.addNotification(null, E('p', {},
-								_('Adopted %s as %s — reloading.').format(a.ip, vlabel)));
-							window.setTimeout(function() { location.reload(); }, 800);
-						});
+					var adopt = mc.button(_('Adopt'), 'add', function() {
+						return adoptAs(a, vlabel + ' (' + a.ip + ')', vendor, a.cred || 'admin', '', reserve());
 					});
-					mv.addEventListener('click', function() { move(a); });
+					var mv = mc.button(_('Change address'), null, function() { move(a); });
 					/* answered on the coax but took none of the known logins */
-					var withPw = E('button', { 'class': 'cbi-button' }, _('Adopt with its password'));
-					withPw.addEventListener('click', function() {
-						var pw = window.prompt(_('Web password of the adapter at %s (user admin). Many units print it on the label.').format(a.ip));
-						if (!pw) return;
-						callAdopt(a.mac || '', a.ip, 'MoCA ' + (a.mac || a.ip), 'generic', 'admin', pw, reserve(), a.guid || '').then(function() {
-							window.setTimeout(function() { location.reload(); }, 800);
-						});
+					var withPw = mc.button(_('Adopt with its password'), null, function() {
+						mc.dialog(_('Adopt with its password'),
+							_('Web password of the adapter at %s (user admin). Many units print it on the label.').format(a.ip),
+							_('Adopt'), 'add', function(v) {
+								return adoptAs(a, 'MoCA ' + (a.mac || a.ip), 'generic', 'admin', v.pw, reserve());
+							}, [ { key: 'pw', label: _('Web password'), password: true, optional: false } ]);
 					});
 					tbl.appendChild(E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td' }, a.ip + (shared.indexOf(a.ip) >= 0 ? ' ' + _('(shared)') : '')),
@@ -680,9 +684,11 @@ return view.extend({
 						E('td', { 'class': 'td' }, a.chip ? chipName(a.chip) : '–'),
 						E('td', { 'class': 'td' }, a.chip ? vlabel : _('login not known')),
 						E('td', { 'class': 'td' }, VIA[a.via] || a.via),
-						E('td', { 'class': 'td' }, (a.chip ? [ adopt, ' ', mv ] : [ withPw ]).concat(a.lease ? [
+						/* on a phone the row is a flex box: a line of its own */
+						E('td', { 'class': 'td', 'style': 'flex:1 1 100%' }, E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.4em' },
+							(a.chip ? [ adopt, mv ] : [ withPw ]).concat(a.lease ? [
 							E('div', { 'style': 'display:flex;align-items:center;gap:.4em' },
-								[ keep, _('Reserve this address in DHCP') ]) ] : []))
+								[ keep, _('Reserve this address in DHCP') ]) ] : [])))
 					]));
 				});
 				discResult.appendChild(mc.phoneTable(tbl));
@@ -710,8 +716,6 @@ return view.extend({
 				discBtn.disabled = deepBtn.disabled = false;
 			});
 		}
-		discBtn.addEventListener('click', function() { scan('0'); });
-		deepBtn.addEventListener('click', function() { scan('1'); });
 
 		var discovery = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('Discover adapters')),
@@ -725,12 +729,17 @@ return view.extend({
 			])
 		]);
 
+		function deviceCards(list) {
+			return list.length
+				? E('div', {}, list.map(deviceCard))
+				: E('p', { 'class': 'cbi-value-description' },
+					_('No adapters configured yet. Add one above, then Save & Apply.'));
+		}
+		var cards = E('div', {}, deviceCards(adapters));
+
 		var live = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('Devices')),
-			(adapters.length
-				? E('div', {}, adapters.map(deviceCard))
-				: E('p', { 'class': 'cbi-value-description' },
-					_('No adapters configured yet. Add one above, then Save & Apply.')))
+			cards
 		]);
 
 		if (data[1] === null)
