@@ -267,12 +267,30 @@ method_adopt() {
 	json_get_var guid guid
 
 	[ -n "$ip" ] || { json_init; json_add_string error "missing ip"; json_dump; return; }
+
+	# Section id from the MAC (fall back to the IP), unless one has this MAC or
+	# coax GUID.
+	local sid known=0
+	[ -n "$mac" ] && sid="$(uci -q show "$CFG" | grep -iF -e ".mac='$mac'" -e ".guid='${guid:-$mac}'" -e ".mac='${guid:-$mac}'" | head -1 | cut -d. -f2)"
+	[ -n "$sid" ] || sid="moca_$(echo "${mac:-$ip}" | tr -cd '0-9a-fA-F' | tail -c 8)"
+	# Already in the inventory: this is a new address (or password), the name
+	# and the login stay the user's.
+	if [ "$(uci -q get "$CFG.$sid")" = adapter ]; then
+		known=1
+		name="$(uci -q get "$CFG.$sid.name")"
+		if [ -z "$password" ]; then
+			vendor="$(uci -q get "$CFG.$sid.vendor")"
+			username="$(uci -q get "$CFG.$sid.username")"
+			password="$(uci -q get "$CFG.$sid.password")"
+		fi
+	fi
+
 	[ -n "$name" ] || name="MoCA ${mac:-$ip}"
 	[ -n "$vendor" ] || vendor="generic"
 	[ -n "$username" ] || username="admin"
 
 	# No password given: keep the login that answers, as the scan found it.
-	if [ -z "$password" ] && reach_open "$ip" "$mac"; then
+	if [ "$known" = 0 ] && [ -z "$password" ] && reach_open "$ip" "$mac"; then
 		local c r
 		for c in $(discover_creds | awk '!seen[$0]++'); do
 			r="$(curl -s -m 3 --interface "$BR" -H "$(basic_hdr "$c")" -X POST \
@@ -287,10 +305,6 @@ method_adopt() {
 	fi
 	# the vendor default is not stored: ms_call falls back to it
 	[ "$username:$password" = "$(vendor_default_cred "$vendor")" ] && password=""
-
-	# Stable section id from the MAC (fall back to the IP).
-	local sid
-	sid="moca_$(echo "${mac:-$ip}" | tr -cd '0-9a-fA-F' | tail -c 8)"
 
 	uci -q set "$CFG.$sid=adapter"
 	uci -q set "$CFG.$sid.name=$name"

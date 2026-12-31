@@ -643,13 +643,25 @@ return view.extend({
 				if (r && r.error)
 					throw new Error(r.error);
 				ui.addNotification(null, E('p', {}, [ _('Adopted %s as %s.').format(a.ip, name) ]));
-				return reload();
+				return reload().then(function() { if (lastScan) showScan(lastScan); });
 			}).catch(function(e) {
 				ui.addNotification(null, E('p', {}, [ e.message || String(e) ]), 'warning');
 			});
 		}
+		var lastScan = null;
+		/* the inventory's entry for a scanned adapter, if it has one */
+		function known(a, shared) {
+			var mac = String(a.mac || '').toLowerCase(), guid = String(a.guid || '').toLowerCase();
+			return uci.sections('moca_other', 'adapter').filter(function(s) {
+				var m = String(s.mac || '').toLowerCase(), g = String(s.guid || '').toLowerCase();
+				if (!m && !g)
+					return s.host === a.ip && shared.indexOf(a.ip) < 0;
+				return (m && (m === mac || m === guid)) || (g && g === guid);
+			})[0];
+		}
 		function showScan(r) {
 			var found = r.found || [], shared = r.shared || [], missing = r.missing || [];
+			lastScan = r;
 			discResult.innerHTML = '';
 			if (found.length) {
 				var tbl = E('table', { 'class': 'table' }, [
@@ -669,6 +681,11 @@ return view.extend({
 					var adopt = mc.button(_('Adopt'), 'add', function() {
 						return adoptAs(a, vlabel + ' (' + a.ip + ')', vendor, a.cred || 'admin', '', reserve());
 					});
+					/* in the list already: only its address can be news */
+					var have = known(a, shared);
+					var update = have && mc.button(_('Use this address'), 'add', function() {
+						return adoptAs(a, have.name || a.ip, vendor, '', '', '0');
+					});
 					var mv = mc.button(_('Change address'), null, function() { move(a); });
 					/* answered on the coax but took none of the known logins */
 					var withPw = mc.button(_('Adopt with its password'), null, function() {
@@ -686,7 +703,9 @@ return view.extend({
 						E('td', { 'class': 'td' }, VIA[a.via] || a.via),
 						/* on a phone the row is a flex box: a line of its own */
 						E('td', { 'class': 'td', 'style': 'flex:1 1 100%' }, E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.4em' },
-							(a.chip ? [ adopt, mv ] : [ withPw ]).concat(a.lease ? [
+							(have ? (have.host === a.ip ? [] : [ update ]).concat(a.chip ? [ mv ] : [],
+								E('span', { 'style': 'align-self:center;' + mc.DIM }, [ _('In the list as %s').format(have.name || have.host) ]))
+							: (a.chip ? [ adopt, mv ] : [ withPw ])).concat(!have && a.lease ? [
 							E('div', { 'style': 'display:flex;align-items:center;gap:.4em' },
 								[ keep, _('Reserve this address in DHCP') ]) ] : [])))
 					]));
