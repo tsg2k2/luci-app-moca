@@ -61,8 +61,9 @@ function lowSnr(chs) {
 	return chs.some(function(c) { return c.rx && c.rx.snr < LOW_SNR; });
 }
 
+/* wrap between words only: Argon breaks cells anywhere, which squeezes a column down to a few letters */
 function cell(v, warn) {
-	return E('td', { 'class': 'td', 'style': warn ? mc.BAD + ';font-weight:bold' : null }, mc.text(v));
+	return E('td', { 'class': 'td', 'style': 'overflow-wrap:break-word' + (warn ? ';' + mc.BAD + ';font-weight:bold' : '') }, mc.text(v));
 }
 
 function channelTable(n) {
@@ -178,10 +179,10 @@ return view.extend({
 				E('p', { 'class': 'cbi-value-description' },
 					_('As this router\'s MoCA chip sees each link: what it receives from the node and what it ' +
 					  'sends to it. Power and signal to noise are per channel, worst to best; send power is the ' +
-					  'level after power control has turned it down from the 5 dBm maximum. Bad and dropped ' +
-					  'frames are shown with their share of all frames on that link. ' +
+					  'level after power control has turned it down from the 5 dBm maximum. Bad frames ' +
+					  '(on receive) and dropped ones (on send) are shown with their share of all frames on that link. ' +
 					  'A channel with a signal to noise ratio below %d dB is marked.').format(LOW_SNR)),
-				E('div', { 'id': 'moca-quality' })
+				E('div', { 'id': 'moca-quality', 'style': 'overflow-x:auto' })
 			])
 		]);
 
@@ -233,8 +234,8 @@ return view.extend({
 				E('th', { 'class': 'th' }, _('Receive power')),
 				E('th', { 'class': 'th' }, _('Signal to noise')),
 				E('th', { 'class': 'th' }, _('Send power')),
-				E('th', { 'class': 'th' }, _('Bad frames received')),
-				E('th', { 'class': 'th' }, _('Frames dropped on send')),
+				E('th', { 'class': 'th' }, _('Bad frames')),
+				E('th', { 'class': 'th' }, _('Dropped')),
 				E('th', { 'class': 'th' }, '')
 			]) ]);
 			q.nodes.forEach(function(n) {
